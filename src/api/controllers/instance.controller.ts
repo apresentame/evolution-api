@@ -486,7 +486,8 @@ export class InstanceController {
 
     // Idempotente: se já está desconectada, retorna sucesso silenciosamente.
     // Evita falhar o fluxo de delete do painel, que sempre chama logout antes do delete.
-    if (instance.state === 'close') {
+    // Between a drop and its reconnect the state is also 'close', but the session would come back by itself.
+    if (instance.state === 'close' && !this.waMonitor.waInstances[instanceName]?.hasPendingReconnect) {
       return { status: 'SUCCESS', error: false, response: { message: 'Instance was already disconnected' } };
     }
 

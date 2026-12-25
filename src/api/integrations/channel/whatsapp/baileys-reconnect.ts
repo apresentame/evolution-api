@@ -4,7 +4,7 @@ import { DisconnectReason } from 'baileys';
 const NO_RECONNECT = new Set<number>([DisconnectReason.loggedOut, DisconnectReason.forbidden, 402, 406]);
 
 const FIRST_DELAY_MS = 3_000;
-const MAX_DELAY_MS = 60_000;
+export const MAX_RECONNECT_DELAY_MS = 60_000;
 
 /**
  * Delay before reconnecting after a close, or `false` to stay closed. `attempt` counts the
@@ -26,7 +26,7 @@ export function reconnectDelayMs(
     return false;
   }
 
-  return Math.min(FIRST_DELAY_MS * 2 ** Math.max(attempt - 1, 0), MAX_DELAY_MS);
+  return Math.min(FIRST_DELAY_MS * 2 ** Math.max(attempt - 1, 0), MAX_RECONNECT_DELAY_MS);
 }
 
 /** Stream errors that WhatsApp Web treats as a logout: code 516 or a `<conflict>` other than `replaced`. */

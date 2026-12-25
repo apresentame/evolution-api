@@ -45,11 +45,10 @@ export async function saveKey(sessionId: string, keyJson: any): Promise<any> {
   }
 }
 
+// A database error reaches the caller: taken as "no session", it would replace the stored credentials with new ones.
 export async function getAuthKey(sessionId: string): Promise<any> {
+  const auth = await prismaRepository.session.findUnique({ where: { sessionId: sessionId } });
   try {
-    const register = await keyExists(sessionId);
-    if (!register) return null;
-    const auth = await prismaRepository.session.findUnique({ where: { sessionId: sessionId } });
     return JSON.parse(auth?.creds);
   } catch {
     return null;
@@ -106,24 +105,19 @@ export default async function useMultiFileAuthStatePrisma(
   }
 
   async function readData(key: string): Promise<any> {
+    if (key === 'creds') {
+      const creds = await getAuthKey(sessionId);
+      return creds && JSON.parse(creds, BufferJSON.reviver);
+    }
+
     try {
-      let rawData;
       const cacheConfig = configService.get<CacheConf>('CACHE');
 
-      if (key != 'creds') {
-        if (cacheConfig.REDIS.ENABLED) {
-          return await cache.hGet(sessionId, key);
-        } else {
-          if (!(await fileExists(localFile(key)))) return null;
-          rawData = await fs.readFile(localFile(key), { encoding: 'utf-8' });
-          return JSON.parse(rawData, BufferJSON.reviver);
-        }
-      } else {
-        rawData = await getAuthKey(sessionId);
+      if (cacheConfig.REDIS.ENABLED) {
+        return await cache.hGet(sessionId, key);
       }
-
-      const parsedData = JSON.parse(rawData, BufferJSON.reviver);
-      return parsedData;
+      if (!(await fileExists(localFile(key)))) return null;
+      return JSON.parse(await fs.readFile(localFile(key), { encoding: 'utf-8' }), BufferJSON.reviver);
     } catch {
       return null;
     }

@@ -1,3 +1,7 @@
+> **Este é o fork da Apresenta.me.** As notas abaixo são da versão oficial. Aqui não existe licença nem ativação (nada de
+> `503 LICENSE_REQUIRED`), a tabela `RuntimeConfig` é criada mas não é usada, o manager é o anterior e a imagem é montada
+> deste repositório. O que o fork muda está em "About this fork", no `README.md`.
+
 # 2.4.0 (2026-12-17)
 
 Versão estável da linha 2.4. Reúne `2.4.0-rc1`, `2.4.0-rc2` e `2.4.0-rc3`, detalhadas nas seções abaixo, sem mudança de código depois da `2.4.0-rc3`. A imagem é `evoapicloud/evolution-api:v2.4.0`.

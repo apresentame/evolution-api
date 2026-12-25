@@ -3,15 +3,6 @@ import { type AddressInfo, createServer, type Socket } from 'node:net';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-const linkPreviewOptions = vi.hoisted(() => [] as any[]);
-
-vi.mock('link-preview-js', () => ({
-  getLinkPreview: async (_url: string, options: unknown) => {
-    linkPreviewOptions.push(options);
-    return undefined;
-  },
-}));
-
 vi.mock('@api/server.module', () => ({ chatbotController: { emit: vi.fn() } }));
 
 import { BaileysStartupService } from '@api/integrations/channel/whatsapp/whatsapp.baileys.service';
@@ -24,7 +15,6 @@ afterEach(async () => {
   vi.restoreAllMocks();
   for (const cleanup of cleanups.reverse()) await cleanup();
   cleanups = [];
-  linkPreviewOptions.length = 0;
 });
 
 async function startListener() {
@@ -147,17 +137,5 @@ describe('media downloaded before sending', () => {
       'number does not exist',
     );
     await vi.waitFor(() => expect(media.delivered()).toBe(1), { timeout: 2000 });
-  });
-});
-
-describe('link preview', () => {
-  it('refuses hosts that point to the internal network', async () => {
-    const service = fakeService();
-
-    await service.generateLinkPreview('see http://example.com/page');
-
-    const { resolveDNSHost } = linkPreviewOptions[0];
-    await expect(resolveDNSHost('http://169.254.169.254/latest/meta-data/')).rejects.toMatchObject({ status: 400 });
-    await expect(resolveDNSHost('http://localhost/')).rejects.toMatchObject({ status: 400 });
   });
 });

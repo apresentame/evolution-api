@@ -48,7 +48,10 @@ export async function useMultiFileAuthStateRedisDb(
     }
   }
 
-  const creds: AuthenticationCreds = (await readData('creds')) || initAuthCreds();
+  const stored = await readData('creds');
+  // null means no session; undefined means Redis did not answer, and new credentials would replace the stored ones.
+  if (stored === undefined) throw new Error(`Could not read the credentials of ${instanceName} from Redis`);
+  const creds: AuthenticationCreds = stored || initAuthCreds();
 
   return {
     state: {

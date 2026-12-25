@@ -425,6 +425,7 @@ export class WAMonitoringService {
       }
 
       this.clearDelInstanceTime(instanceName);
+      this.waInstances[instanceName]?.endConnection?.();
 
       try {
         await this.cleaningUp(instanceName);

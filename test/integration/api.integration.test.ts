@@ -92,6 +92,14 @@ describe('API integration (Baileys, no WhatsApp login)', () => {
     expect(res.json).toEqual({ instance: { instanceName: nameA, state: 'close' } });
   });
 
+  it('does not let an instance token into a global route through the query string', async () => {
+    const query = '?x=/instance/fetchInstances';
+    const body = { instanceName: `${nameA}-x`, integration: 'WHATSAPP-BAILEYS', numberId: '1' };
+    for (const path of ['/instance/create', '/webhook/evolution', '/verify-creds']) {
+      expect((await call(`${path}${query}`, { method: 'POST', key: tokenA, body })).status).toBe(401);
+    }
+  });
+
   it('creates a second instance and blocks its token on the first one', async () => {
     const created = await call('/instance/create', {
       method: 'POST',

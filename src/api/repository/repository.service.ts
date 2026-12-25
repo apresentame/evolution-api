@@ -20,6 +20,26 @@ export function postgresSchemaFrom(connectionString: string): string | undefined
   }
 }
 
+// What the Prisma 6 engine took from the URL, or set by itself, and node-postgres does not.
+export function postgresPoolFrom(directUri: string, provider = 'postgresql') {
+  const isBouncer = provider === 'psql_bouncer';
+  const connectionString = (isBouncer && process.env.DATABASE_BOUNCER_CONNECTION_URI) || directUri;
+  const schema = postgresSchemaFrom(connectionString);
+  const number = (name: string) => Number(connectionString.match(new RegExp(`[?&]${name}=(\\d+)`))?.[1]);
+
+  // The adapter's schema reaches only generated queries, so raw SQL needs the search_path; and it reads timestamptz as
+  // UTC, whatever the session's time zone. PgBouncer refuses `options`.
+  const searchPath = schema ? ` -c search_path="${schema.replace(/[\\\s]/g, '\\$&')}"` : '';
+
+  return {
+    connectionString,
+    schema,
+    max: number('connection_limit') || 10,
+    connectionTimeoutMillis: (number('pool_timeout') || 10) * 1000,
+    ...(isBouncer ? {} : { options: `-c timezone=UTC${searchPath}` }),
+  };
+}
+
 // Prisma 7 exige driver adapter. Seleciona o adapter conforme DATABASE_PROVIDER.
 function createPrismaAdapter(connectionString: string) {
   const provider = process.env.DATABASE_PROVIDER ?? 'postgresql';
@@ -27,12 +47,8 @@ function createPrismaAdapter(connectionString: string) {
     return new PrismaMariaDb(connectionString);
   }
   // postgresql e psql_bouncer usam o adapter do Postgres
-  const schema = postgresSchemaFrom(connectionString);
-  if (!schema) return new PrismaPg(connectionString);
-
-  // The adapter's schema only reaches generated queries; raw SQL needs the search_path. PgBouncer refuses `options`.
-  const options = provider === 'psql_bouncer' ? undefined : `-c search_path="${schema.replace(/[\\\s]/g, '\\$&')}"`;
-  return new PrismaPg({ connectionString, options }, { schema });
+  const { schema, ...pool } = postgresPoolFrom(connectionString, provider);
+  return new PrismaPg(pool, schema ? { schema } : undefined);
 }
 
 export class PrismaRepository extends PrismaClient {

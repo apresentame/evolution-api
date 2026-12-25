@@ -28,6 +28,19 @@ async function collect(iterable: AsyncIterable<string>) {
 const at = (user: string, server: string) => [user, server].join('@');
 
 describe('Prisma auth state with keys in local files', () => {
+  it('fails when the credentials cannot be read, instead of starting a new session over them', async () => {
+    const { prismaRepository } = (await import('@api/server.module')) as any;
+    const { CacheService } = await import('@api/services/cache.service');
+    const { default: useMultiFileAuthStatePrisma } = await import('@utils/use-multi-file-auth-state-prisma');
+    const { session } = prismaRepository;
+    session.create.mockClear();
+    session.findUnique.mockRejectedValueOnce(new Error('database down'));
+
+    await expect(useMultiFileAuthStatePrisma('down', new CacheService(undefined))).rejects.toThrow('database down');
+    expect(session.create).not.toHaveBeenCalled();
+    expect(session.update).not.toHaveBeenCalled();
+  });
+
   it('lists the ids of each type, restoring the characters the file names escape', async () => {
     const { CacheService } = await import('@api/services/cache.service');
     const { default: useMultiFileAuthStatePrisma } = await import('@utils/use-multi-file-auth-state-prisma');

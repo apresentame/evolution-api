@@ -31,7 +31,8 @@ export class CacheService {
         return JSON.parse(data, BufferJSON.reviver);
       }
 
-      return null;
+      // The Redis engine answers undefined when the read failed.
+      return data === undefined ? undefined : null;
     } catch (error) {
       this.logger.error(error);
       return null;

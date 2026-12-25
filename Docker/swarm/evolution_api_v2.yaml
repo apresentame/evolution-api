@@ -2,7 +2,8 @@ version: "3.7"
 
 services:
   evolution_v2:
-    image: evoapicloud/evolution-api:v2.4.0
+    # Built from this fork (docker build -t evolution-api:local .): the published image is the official one.
+    image: evolution-api:local
     volumes:
       - evolution_instances:/evolution/instances
     networks:

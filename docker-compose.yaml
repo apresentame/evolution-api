@@ -3,7 +3,9 @@ version: "3.8"
 services:
   api:
     container_name: evolution_api
-    image: evoapicloud/evolution-api:latest
+    # Built from this fork: the published evoapicloud image is the official one, with its licence activation.
+    build: .
+    image: evolution-api:local
     restart: always
     depends_on:
       - redis

@@ -62,6 +62,9 @@ export class WebsocketController extends EventController implements EventControl
             }
           }
 
+          // An instance token reaches only its own instance; the global key reaches all of them.
+          if (instance) req['instanceScope'] = instance.name;
+
           callback(null, true);
         } catch (error) {
           this.logger.error('Authentication error:');
@@ -71,8 +74,18 @@ export class WebsocketController extends EventController implements EventControl
       },
     });
 
+    this.socket.on('new_namespace', (namespace) => {
+      namespace.use((socket, next) => {
+        const scope = socket.request['instanceScope'];
+        next(scope && namespace.name !== `/${scope}` ? new Error('Forbidden') : undefined);
+      });
+    });
+
     this.socket.on('connection', (socket) => {
       this.logger.info('User connected');
+
+      const scope = socket.request['instanceScope'];
+      if (!scope) socket.join('global');
 
       socket.on('disconnect', () => {
         this.logger.info('User disconnected');
@@ -80,6 +93,7 @@ export class WebsocketController extends EventController implements EventControl
 
       socket.on('sendNode', async (data) => {
         try {
+          if (scope && data.instanceId !== scope) throw new Error('Forbidden');
           await this.waMonitor.waInstances[data.instanceId].baileysSendNode(data.stanza);
           this.logger.info('Node sent successfully');
         } catch (error) {
@@ -142,7 +156,7 @@ export class WebsocketController extends EventController implements EventControl
     };
 
     if (configService.get<Websocket>('WEBSOCKET')?.GLOBAL_EVENTS) {
-      this.socket.emit(event, message);
+      this.socket.to('global').emit(event, message);
 
       if (logEnabled) {
         this.logger.log({ local: `${origin}.sendData-WebsocketGlobal`, ...message });

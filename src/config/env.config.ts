@@ -315,6 +315,7 @@ export type SslConf = { PRIVKEY: string; FULLCHAIN: string };
 export type Webhook = {
   GLOBAL?: GlobalWebhook;
   EVENTS: EventsWebhook;
+  GROUP_RECEIPTS: boolean;
   REQUEST?: {
     TIMEOUT_MS?: number;
   };
@@ -864,6 +865,7 @@ export class ConfigService {
           ERRORS: process.env?.WEBHOOK_EVENTS_ERRORS === 'true',
           ERRORS_WEBHOOK: process.env?.WEBHOOK_EVENTS_ERRORS_WEBHOOK || '',
         },
+        GROUP_RECEIPTS: process.env?.WEBHOOK_GROUP_RECEIPTS === 'true',
         REQUEST: {
           TIMEOUT_MS: Number.parseInt(process.env?.WEBHOOK_REQUEST_TIMEOUT_MS) || 30000,
         },

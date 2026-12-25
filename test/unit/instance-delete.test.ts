@@ -37,6 +37,23 @@ describe('InstanceController.deleteInstance', () => {
   });
 });
 
+describe('InstanceController.logout', () => {
+  it('ends a session that is only waiting to reconnect', async () => {
+    const instance = { hasPendingReconnect: true, logoutInstance: vi.fn() };
+    const controller = Object.assign(Object.create(InstanceController.prototype), {
+      connectionState: vi.fn(async () => ({ instance: { state: 'close' } })),
+      waMonitor: { waInstances: { dropped: instance } },
+    });
+
+    await controller.logout({ instanceName: 'dropped' });
+    expect(instance.logoutInstance).toHaveBeenCalledTimes(1);
+
+    instance.hasPendingReconnect = false;
+    await controller.logout({ instanceName: 'dropped' });
+    expect(instance.logoutInstance).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('WAMonitoringService remove.instance', () => {
   it('drops the instance from memory even when its REMOVE_INSTANCE webhook fails', async () => {
     const eventEmitter = new EventEmitter2();

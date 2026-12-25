@@ -542,6 +542,46 @@ describe('BaileysStartupService contract', () => {
       expect(reconnect).toHaveBeenCalledTimes(1);
     });
 
+    it('waits longer each time another client keeps replacing the session, even though it opens in between', async () => {
+      const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+
+      await socket.emitEvents({ 'connection.update': { connection: 'open' } });
+      await close(440);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(reconnect).toHaveBeenCalledTimes(1);
+
+      await socket.emitEvents({ 'connection.update': { connection: 'open' } });
+      await close(440);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(reconnect).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(reconnect).toHaveBeenCalledTimes(2);
+    });
+
+    it('tries again when the reconnect itself fails, as with the database down', async () => {
+      const reconnect = vi
+        .spyOn(service, 'connectToWhatsapp')
+        .mockRejectedValueOnce(new Error('database down'))
+        .mockResolvedValue(socket);
+
+      await close(428);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(reconnect).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(6_000);
+      expect(reconnect).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not reconnect an instance removed while it waited', async () => {
+      const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
+
+      await close(428);
+      expect(service.hasPendingReconnect).toBe(true);
+      service.endConnection();
+      expect(service.hasPendingReconnect).toBe(false);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(reconnect).not.toHaveBeenCalled();
+    });
+
     it('reconnects on the logout that follows a 515 restart', async () => {
       const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
 
@@ -723,7 +763,25 @@ describe('BaileysStartupService contract', () => {
       expect(socketRef.config.fetchAgent).toBeInstanceOf(http.Agent);
     });
 
+    it('does not emit group receipts unless they are turned on, nor for ignored groups', async () => {
+      const receipt = {
+        'message-receipt.update': [
+          { key: { id: 'G-1', remoteJid: group, fromMe: true }, receipt: { userJid: jid, readTimestamp: 1700000001 } },
+        ],
+      };
+      await socket.emitEvents(receipt);
+      await settle();
+
+      service.configService.get('WEBHOOK').GROUP_RECEIPTS = true;
+      service.findSettings = vi.fn(async () => ({ groupsIgnore: true }));
+      await socket.emitEvents(receipt);
+      await settle();
+
+      expect(emitted('messages.update')).toEqual([]);
+    });
+
     it('emits delivery and read receipts of group messages', async () => {
+      service.configService.get('WEBHOOK').GROUP_RECEIPTS = true;
       await socket.emitEvents({
         'message-receipt.update': [
           {

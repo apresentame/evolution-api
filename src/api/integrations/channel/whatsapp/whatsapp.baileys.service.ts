@@ -83,6 +83,7 @@ import {
   ProviderSession,
   QrCode,
   S3,
+  Webhook,
 } from '@config/env.config';
 import { BadRequestException, InternalServerErrorException, NotFoundException } from '@exceptions';
 import ffmpegPath from '@ffmpeg-installer/ffmpeg';
@@ -97,7 +98,7 @@ import { jsonPath } from '@utils/jsonPath';
 import { makeProxyAgent } from '@utils/makeProxyAgent';
 import { normalizeFileName, resolveMentionsEveryOne } from '@utils/normalizeSendMessageOptions';
 import { getOnWhatsappCache, removeOnWhatsappCache, saveOnWhatsappCache } from '@utils/onWhatsappCache';
-import { publicHttpAgents, resolvePublicHost } from '@utils/outboundAddress';
+import { publicHttpAgents } from '@utils/outboundAddress';
 import { processSocketEvents } from '@utils/processSocketEvents';
 import { pickProxyUrl } from '@utils/proxyList';
 import { status } from '@utils/renderStatus';
@@ -161,7 +162,6 @@ import { createCipheriv, createHash, createHmac, randomBytes } from 'crypto';
 import EventEmitter2 from 'eventemitter2';
 import ffmpeg from 'fluent-ffmpeg';
 import FormData from 'form-data';
-import { getLinkPreview } from 'link-preview-js';
 import Long from 'long';
 import mimeTypes from 'mime-types';
 import NodeCache from 'node-cache';
@@ -174,7 +174,7 @@ import sharp from 'sharp';
 import { PassThrough, Readable } from 'stream';
 import { v4 } from 'uuid';
 
-import { isLogoutStreamError, ReconnectCircuit, reconnectDelayMs } from './baileys-reconnect';
+import { isLogoutStreamError, MAX_RECONNECT_DELAY_MS, ReconnectCircuit, reconnectDelayMs } from './baileys-reconnect';
 import { BaileysMessageProcessor } from './baileysMessage.processor';
 import { shouldPersistConnectionStatus } from './helpers/connectionStatus.helper';
 import { buildInteractiveBizNode, buildListBizNode, toNativeFlowButton } from './helpers/interactiveMessage.helper';
@@ -314,6 +314,8 @@ export class BaileysStartupService extends ChannelStartupService {
   };
   private _lastStream515At = 0;
   private reconnectAttempts = 0;
+  private replacedCount = 0;
+  private openedAt = Infinity;
   private reconnectCircuit = new ReconnectCircuit(this.configService.get<Baileys>('BAILEYS').RECONNECT);
   private reconnectTimer: NodeJS.Timeout | undefined;
 
@@ -346,6 +348,36 @@ export class BaileysStartupService extends ChannelStartupService {
 
   public get connectionStatus() {
     return this.stateConnection;
+  }
+
+  public get hasPendingReconnect() {
+    return this.reconnectTimer !== undefined;
+  }
+
+  // Without this, a reconnect already scheduled opens a socket for an instance that was removed.
+  public endConnection() {
+    this.isDeleting = true;
+    this.endSession = true;
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = undefined;
+    this.client?.end(undefined);
+  }
+
+  private scheduleReconnect(delayMs: number, eventOrder: number) {
+    clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = setTimeout(async () => {
+      this.reconnectTimer = undefined;
+      const superseded = () => this.isDeleting || this.endSession || eventOrder !== this.connectionEventOrder;
+      if (superseded()) return;
+
+      try {
+        await this.connectToWhatsapp(this.phoneNumber);
+      } catch (error) {
+        // Usually the database: no socket was created, so no close event would schedule the next attempt.
+        this.logger.error({ message: 'Reconnect failed, trying again', error: error?.message ?? error });
+        if (!superseded()) this.scheduleReconnect(Math.min(delayMs * 2, MAX_RECONNECT_DELAY_MS), eventOrder);
+      }
+    }, delayMs);
   }
 
   public async submitPasskeyResponse(webAuthnResponse: any): Promise<void> {
@@ -691,7 +723,15 @@ export class BaileysStartupService extends ChannelStartupService {
         }
       }
 
-      const delayMs = reconnectDelayMs(statusCode, this.reconnectAttempts + 1, recentStream515, isLoggedIn);
+      // Two processes with the same session take it from each other: each one opens, so the usual count never grows.
+      if (Date.now() - this.openedAt >= this.configService.get<Baileys>('BAILEYS').RECONNECT.STABLE_MS) {
+        this.replacedCount = 0;
+      }
+      this.openedAt = Infinity;
+      const isReplaced = statusCode === DisconnectReason.connectionReplaced;
+      const attempt = isReplaced ? ++this.replacedCount : this.reconnectAttempts + 1;
+
+      const delayMs = reconnectDelayMs(statusCode, attempt, recentStream515, isLoggedIn);
 
       this.logger.info({
         message: 'Connection closed, evaluating reconnection',
@@ -719,12 +759,7 @@ export class BaileysStartupService extends ChannelStartupService {
         });
       } else if (delayMs !== false) {
         this.reconnectAttempts++;
-        clearTimeout(this.reconnectTimer);
-        this.reconnectTimer = setTimeout(async () => {
-          this.reconnectTimer = undefined;
-          if (this.isDeleting || this.endSession || eventOrder !== this.connectionEventOrder) return;
-          await this.connectToWhatsapp(this.phoneNumber);
-        }, delayMs);
+        this.scheduleReconnect(delayMs, eventOrder);
         // Not 'close': the boot auto-connect skips closed instances, so a restart during the backoff would lose it.
         await this.persistConnectionStatus('connecting', eventOrder);
       } else {
@@ -762,6 +797,7 @@ export class BaileysStartupService extends ChannelStartupService {
 
     if (connection === 'open') {
       this.reconnectAttempts = 0;
+      this.openedAt = Date.now();
       this.reconnectCircuit.opened();
       if (!this.client?.user?.id) {
         this.logger.warn('connectionUpdate: connection open but client.user is undefined, skipping');
@@ -2633,11 +2669,12 @@ export class BaileysStartupService extends ChannelStartupService {
               if (events['message-receipt.update']) {
                 const payload = events['message-receipt.update'] as MessageUserReceiptUpdate[];
                 const remotesJidMap: Record<string, number> = {};
+                const groupReceipts = this.configService.get<Webhook>('WEBHOOK').GROUP_RECEIPTS;
 
                 for (const event of payload) {
                   // Group receipts only arrive here, with delivery in `receiptTimestamp` and read in
                   // `readTimestamp`. One-to-one receipts also come through `messages.update`, already emitted.
-                  if (isJidGroup(event.key.remoteJid)) {
+                  if (isJidGroup(event.key.remoteJid) && groupReceipts && !settings?.groupsIgnore) {
                     this.sendDataWebhook(Events.MESSAGES_UPDATE, {
                       keyId: event.key.id,
                       remoteJid: event.key.remoteJid,
@@ -2878,47 +2915,6 @@ export class BaileysStartupService extends ChannelStartupService {
     };
   }
 
-  private async generateLinkPreview(text: string) {
-    try {
-      const linkRegex = /https?:\/\/[^\s]+/;
-      const match = text.match(linkRegex);
-
-      if (!match) return undefined;
-
-      // Trim common trailing punctuation that may follow URLs in natural text
-      const url = match[0].replace(/[.,);\]]+$/u, '');
-      if (!url) return undefined;
-
-      const previewData = (await getLinkPreview(url, {
-        imagesPropertyType: 'og', // fetches only open-graph images
-        resolveDNSHost: (link: string) => resolvePublicHost(new URL(link).hostname),
-        headers: {
-          'user-agent': 'googlebot', // fetches with googlebot to prevent login pages
-        },
-      })) as any;
-
-      if (!previewData || !previewData.title) return undefined;
-
-      const image = previewData.images && previewData.images.length > 0 ? previewData.images[0] : undefined;
-
-      return {
-        externalAdReply: {
-          title: previewData.title,
-          body: previewData.description,
-          mediaType: 2, // 2 for video/image preview, though usually 1 is for thumbnail
-          thumbnailUrl: image,
-          sourceUrl: url,
-          mediaUrl: url,
-          renderLargerThumbnail: true,
-          // showAdAttribution: true // Removed to prevent "Sent via ad" label
-        },
-      };
-    } catch (error) {
-      this.logger.error(`Error generating link preview: ${error}`);
-      return undefined;
-    }
-  }
-
   private async sendMessage(
     sender: string,
     message: any,
@@ -3146,11 +3142,6 @@ export class BaileysStartupService extends ChannelStartupService {
 
       const linkPreview = options?.linkPreview === false ? false : undefined;
 
-      let previewContext: any = undefined;
-      if (linkPreview !== false && (message as any)?.conversation) {
-        previewContext = await this.generateLinkPreview((message as any).conversation);
-      }
-
       let quoted: WAMessage;
 
       if (options?.quoted) {
@@ -3203,7 +3194,6 @@ export class BaileysStartupService extends ChannelStartupService {
           quoted,
           options?.messageId ?? null,
           group?.ephemeralDuration,
-          previewContext,
           additionalNodes,
           // group?.participants,
         );
@@ -3218,7 +3208,6 @@ export class BaileysStartupService extends ChannelStartupService {
             unsigned: false,
           },
           disappearingMode: { initiator: 0 },
-          ...previewContext,
         };
         messageSent = await this.sendMessage(
           sender,
@@ -3951,7 +3940,7 @@ export class BaileysStartupService extends ChannelStartupService {
     let inputStream: PassThrough;
 
     if (isURL(audio)) {
-      const response = await axios.get(audio, { responseType: 'stream' });
+      const response = await axios.get(audio, { responseType: 'stream', ...publicHttpAgents() });
       inputStream = response.data;
     } else {
       const audioBuffer = Buffer.from(audio, 'base64');
@@ -6286,9 +6275,13 @@ export class BaileysStartupService extends ChannelStartupService {
     const keyAny = message.key as any;
 
     const content = unwrapEphemeral(message.message);
-    const deserializedMsg = this.deserializeMessageBuffers({ ...content });
-    const messageContextMeta =
-      this.deserializeMessageBuffers(content?.messageContextInfo ?? message.message?.messageContextInfo) || {};
+    // In a disappearing message the secret, needed to read edits and poll votes, can come outside the envelope.
+    const messageContextInfo = content?.messageContextInfo ?? message.message?.messageContextInfo;
+    const deserializedMsg = this.deserializeMessageBuffers({
+      ...content,
+      ...(messageContextInfo ? { messageContextInfo } : {}),
+    });
+    const messageContextMeta = this.deserializeMessageBuffers(messageContextInfo) || {};
     // A quoted reply carries its contextInfo inside the content (extendedTextMessage and friends).
     const replyContext = this.extractReplyContextInfo(deserializedMsg);
 

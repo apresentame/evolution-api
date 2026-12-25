@@ -2,6 +2,7 @@ import { GetParticipant, GroupInvite } from '@api/dto/group.dto';
 import { InstanceDto } from '@api/dto/instance.dto';
 import { Logger } from '@config/logger.config';
 import { BadRequestException } from '@exceptions';
+import { matchedRoute } from '@utils/matchedRoute';
 import { Request } from 'express';
 import { JSONSchema7 } from 'json-schema';
 import { validate } from 'jsonschema';
@@ -20,11 +21,6 @@ const PROTECTED_INSTANCE_FIELDS = ['instanceName', 'instanceId'] as const;
 // The two instance routes without ":instanceName" in their path, where the instance can only come from the request.
 const INSTANCE_CREATE_ROUTE = '/instance/create';
 const FETCH_INSTANCES_ROUTE = '/instance/fetchInstances';
-
-// Matched on the mounted path, never on originalUrl: the query string is caller-controlled.
-function matchedRoute(request: Request): string {
-  return `${request.baseUrl ?? ''}${request.path ?? ''}`.replace(/\/+$/, '');
-}
 
 function sanitizeUntrustedInput(
   source: Record<string, any> | undefined,

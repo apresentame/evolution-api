@@ -1240,7 +1240,6 @@ export class BusinessStartupService extends ChannelStartupService {
         // messageHandle takes one message at a time; Meta may batch several in the same change.
         for (const message of content.messages) {
           this.logger.log(`Tipo de mensaje recibido: ${message?.type}`);
-          this.logger.log(`Tipo de mensaje recibido: ${message.type}`);
 
           if (!CLOUD_API_MESSAGE_TYPES.includes(message?.type)) {
             this.logger.warn(`Tipo de mensaje no reconocido: ${message?.type}`);
