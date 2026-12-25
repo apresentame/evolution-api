@@ -6,6 +6,9 @@ type MetaWebhookAuth = { APP_SECRETS: string[]; RELAY_TOKEN: string };
 const same = (a: string, b: string) =>
   timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 
+// Same matching as the Express route: any letter case and an optional trailing slash.
+export const isMetaWebhookPath = (path: string) => /^\/webhook\/meta\/?$/i.test(path);
+
 /**
  * Who may deliver to /webhook/meta: Meta itself, proven by X-Hub-Signature-256 (HMAC of the raw body with the app
  * secret), or our own relay, proven by a token that the reverse proxy adds only for our servers.
