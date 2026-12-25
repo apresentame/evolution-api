@@ -2,7 +2,7 @@ import 'dotenv/config';
 
 import path from 'node:path';
 
-import { defineConfig, env } from 'prisma/config';
+import { defineConfig } from 'prisma/config';
 
 // Prisma 7: a connection string saiu do schema e vive aqui (datasource.url),
 // e o schema/migrations são selecionados dinamicamente pelo DATABASE_PROVIDER
@@ -23,6 +23,7 @@ export default defineConfig({
     path: path.join('prisma', 'migrations'),
   },
   datasource: {
-    url: env('DATABASE_CONNECTION_URI'),
+    // Not env(): it throws when the variable is missing, and `prisma generate` does not need a database.
+    url: process.env.DATABASE_CONNECTION_URI,
   },
 });
