@@ -9,13 +9,14 @@ import { defineConfig } from 'tsup';
 // que não deve ser importado diretamente no v7). O runtime (@prisma/client/runtime/*)
 // permanece externo (node_modules) por ser dependência.
 export default defineConfig({
-  entry: ['src'],
+  // Only main.js runs. ['src'] bundled the whole app once per file: 570 MB, and the build ran out of memory.
+  entry: ['src/main.ts'],
   outDir: 'dist',
   splitting: false,
   sourcemap: true,
   clean: true,
   minify: true,
-  format: ['cjs', 'esm'],
+  format: ['cjs'],
   // shims: injeta o shim de import.meta.url no bundle CJS (necessário p/ o client Prisma 7)
   shims: true,
   // Apenas o nome exato @prisma/client é bundlado (redirecionado pelo alias para o client
