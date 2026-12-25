@@ -28,7 +28,11 @@ function createPrismaAdapter(connectionString: string) {
   }
   // postgresql e psql_bouncer usam o adapter do Postgres
   const schema = postgresSchemaFrom(connectionString);
-  return new PrismaPg(connectionString, schema ? { schema } : undefined);
+  if (!schema) return new PrismaPg(connectionString);
+
+  // The adapter's schema only reaches generated queries; raw SQL needs the search_path. PgBouncer refuses `options`.
+  const options = provider === 'psql_bouncer' ? undefined : `-c search_path="${schema.replace(/[\\\s]/g, '\\$&')}"`;
+  return new PrismaPg({ connectionString, options }, { schema });
 }
 
 export class PrismaRepository extends PrismaClient {

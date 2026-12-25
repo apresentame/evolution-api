@@ -44,6 +44,9 @@ export async function instanceLoggedGuard(req: Request, _: Response, next: NextF
     // Express 5 leaves req.body undefined without a body. Trimmed here because the controller saves the trimmed name.
     const instance = (req.body ?? {}) as InstanceDto;
     if (typeof instance.instanceName === 'string') instance.instanceName = instance.instanceName.trim();
+    // Without a name the route's own validation answers, instead of 'This name "undefined" is already in use'.
+    if (!instance.instanceName) return next();
+
     if (await getInstance(instance.instanceName)) {
       throw new ForbiddenException(`This name "${instance.instanceName}" is already in use.`);
     }

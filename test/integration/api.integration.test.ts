@@ -69,6 +69,16 @@ describe('API integration (Baileys, no WhatsApp login)', () => {
     tokenA = res.json?.hash;
   });
 
+  it('answers a creation without a body with a validation error', async () => {
+    expect((await call('/instance/create', { method: 'POST', key: GLOBAL_API_KEY })).status).toBe(400);
+  });
+
+  it('lists the chats, a raw query, in a database schema other than public', async () => {
+    const res = await call(`/chat/findChats/${nameA}`, { method: 'POST', key: GLOBAL_API_KEY, body: {} });
+    expect(res.status).toBe(200);
+    expect(res.json).toEqual([]);
+  });
+
   it('lists the created instance through fetchInstances with the global key', async () => {
     const res = await call(`/instance/fetchInstances?instanceName=${nameA}`, { key: GLOBAL_API_KEY });
     expect(res.status).toBe(200);
