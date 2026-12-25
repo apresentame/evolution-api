@@ -2,6 +2,8 @@ import assert from 'node:assert/strict';
 
 import { test } from 'vitest';
 
+import { proto } from 'baileys';
+
 import { toBaileysMessage, withoutMessageSecrets } from '../src/utils/baileysStore';
 
 test('a miss, an empty message and a message from the other side are not resent', () => {
@@ -17,6 +19,21 @@ test('the stored secret goes back as bytes', () => {
   const stored = { key: { id: 'A' }, message: { messageContextInfo: { messageSecret: secret.toString('base64') } } };
   const message = toBaileysMessage(stored as any, { id: 'A' });
   assert.deepEqual(message?.messageContextInfo?.messageSecret, secret);
+});
+
+test('a media read from the database keeps its keys when Baileys resends it', () => {
+  const bytes = (value: number) => new Uint8Array(32).fill(value);
+  const sent = {
+    imageMessage: { url: 'x', mediaKey: bytes(1), fileSha256: Buffer.from(bytes(2)), fileLength: { low: 10, high: 0, unsigned: true } },
+    messageContextInfo: { messageSecret: bytes(7) },
+  };
+  const stored = JSON.parse(JSON.stringify({ key: { id: 'A', fromMe: true }, message: sent }));
+  const resent = proto.Message.decode(proto.Message.encode(toBaileysMessage(stored, { id: 'A', fromMe: true })!).finish());
+
+  assert.deepEqual(new Uint8Array(resent.imageMessage!.mediaKey!), bytes(1));
+  assert.deepEqual(new Uint8Array(resent.imageMessage!.fileSha256!), bytes(2));
+  assert.equal(Number(resent.imageMessage!.fileLength), 10);
+  assert.deepEqual(new Uint8Array(resent.messageContextInfo!.messageSecret!), bytes(7));
 });
 
 test('message secrets never reach the store, and the other keys still do', async () => {
