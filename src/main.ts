@@ -60,7 +60,13 @@ async function bootstrap() {
       credentials: configService.get<Cors>('CORS').CREDENTIALS,
     }),
     urlencoded({ extended: true, limit: '136mb' }),
-    json({ limit: '136mb' }),
+    json({
+      limit: '136mb',
+      // The Meta signature covers the bytes as sent, so that route needs the body before parsing.
+      verify: (req: Request, _res, raw) => {
+        if (req.path === '/webhook/meta') req['rawBody'] = raw;
+      },
+    }),
     compression(),
   );
 
