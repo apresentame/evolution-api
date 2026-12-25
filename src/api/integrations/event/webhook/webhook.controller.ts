@@ -27,6 +27,8 @@ export class WebhookController extends EventController implements EventControlle
     } else {
       if (0 === data.webhook.events.length) {
         data.webhook.events = EventController.events;
+      } else {
+        data.webhook.events = EventController.normalizeEvents(data.webhook.events);
       }
     }
 
@@ -119,6 +121,7 @@ export class WebhookController extends EventController implements EventControlle
           'User-Agent': 'EvolutionAPI-Webhook/2.3.7',
         };
 
+        // Only the first url (the system) takes the event suffix; relay urls are third party and posted as written.
         const resolvedUrls = urls.map((u, i) => (i === 0 && instance?.webhookByEvents ? `${u}/${transformedWe}` : u));
 
         if (enabledLog) {

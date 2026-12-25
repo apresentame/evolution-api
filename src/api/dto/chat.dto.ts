@@ -55,6 +55,13 @@ export class ProfileNameDto {
   name: string;
 }
 
+export class UpdateContactDto {
+  number: string;
+  fullName: string;
+  firstName?: string;
+  saveOnPrimaryAddressbook?: boolean;
+}
+
 export class ProfileStatusDto {
   status: string;
 }
@@ -72,6 +79,10 @@ class Key {
 }
 export class ReadMessageDto {
   readMessages: Key[];
+}
+
+export class MarkMessageAsPlayedDto {
+  playedMessages: Key[];
 }
 
 export class LastMessage {

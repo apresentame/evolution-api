@@ -19,7 +19,8 @@ import { onUnexpectedError } from '@config/error.config';
 import { Logger } from '@config/logger.config';
 import { ROOT_DIR } from '@config/path.config';
 import * as Sentry from '@sentry/node';
-import { isMetaWebhookPath } from '@utils/metaWebhookAuth';
+import { isCorsOriginAllowed } from '@utils/corsOrigin';
+import { isSignedWebhookPath } from '@utils/metaWebhookAuth';
 import { ServerUP } from '@utils/server-up';
 import axios from 'axios';
 import compression from 'compression';
@@ -49,10 +50,7 @@ async function bootstrap() {
     cors({
       origin(requestOrigin, callback) {
         const { ORIGIN } = configService.get<Cors>('CORS');
-        if (ORIGIN.includes('*')) {
-          return callback(null, true);
-        }
-        if (ORIGIN.indexOf(requestOrigin) !== -1) {
+        if (isCorsOriginAllowed(ORIGIN, requestOrigin)) {
           return callback(null, true);
         }
         return callback(new Error('Not allowed by CORS'));
@@ -63,9 +61,9 @@ async function bootstrap() {
     urlencoded({ extended: true, limit: '136mb' }),
     json({
       limit: '136mb',
-      // The Meta signature covers the bytes as sent, so that route needs the body before parsing.
+      // Meta and EvoHub sign the bytes as sent, so those routes need the body before parsing.
       verify: (req: Request, _res, raw) => {
-        if (isMetaWebhookPath(req.path)) req['rawBody'] = raw;
+        if (isSignedWebhookPath(req.path)) req['rawBody'] = raw;
       },
     }),
     compression(),
@@ -152,6 +150,11 @@ async function bootstrap() {
     httpServer.TYPE = 'http';
     server = ServerUP[httpServer.TYPE];
   }
+
+  // Outlive the idle timeout of pooled clients and proxies, so they close idle sockets first and never reuse one
+  // as Node closes it (ECONNRESET). headersTimeout must stay above keepAliveTimeout.
+  server.keepAliveTimeout = httpServer.KEEPALIVE_TIMEOUT;
+  server.headersTimeout = httpServer.KEEPALIVE_TIMEOUT + 1000;
 
   eventManager.init(server);
 

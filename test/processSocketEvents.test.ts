@@ -1,9 +1,8 @@
-// npx tsx --test test/processSocketEvents.test.ts
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
 
 import { makeEventBuffer } from 'baileys';
 import P from 'pino';
+import { test } from 'vitest';
 
 import { processSocketEvents } from '../src/utils/processSocketEvents';
 

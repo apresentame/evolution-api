@@ -1,6 +1,6 @@
-// npx tsx --test test/baileysStore.test.ts
 import assert from 'node:assert/strict';
-import test from 'node:test';
+
+import { test } from 'vitest';
 
 import { toBaileysMessage, withoutMessageSecrets } from '../src/utils/baileysStore';
 

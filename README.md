@@ -124,6 +124,15 @@ docker run -p 8080:8080 --env-file .env evoapicloud/evolution-api:latest
 
 ---
 
+## About this fork
+
+This is Apresenta.me's fork, not the official Evolution API. It follows the upstream releases and adds our own changes
+(Meta webhook signature, LID to phone mapping, official API calls and history, several webhook URLs per instance, among
+others). The upstream licensing client is not part of this fork, so there is no activation step. Evolution API is
+developed by Evolution Foundation; see `LICENSE`, `NOTICE` and `TRADEMARKS.md`.
+
+---
+
 ## Architecture
 
 Evolution API is built with a multi-provider, event-driven architecture:
