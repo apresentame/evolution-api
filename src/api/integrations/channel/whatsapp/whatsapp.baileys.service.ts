@@ -3213,6 +3213,7 @@ export class BaileysStartupService extends ChannelStartupService {
           quoted,
           options?.messageId ?? null,
           group?.ephemeralDuration,
+          undefined,
           additionalNodes,
           // group?.participants,
         );
