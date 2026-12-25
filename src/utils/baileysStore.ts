@@ -2,9 +2,22 @@ import type { proto, SignalKeyStore } from 'baileys';
 
 type StoredMessage = Pick<proto.IWebMessageInfo, 'key' | 'message'>;
 
+// JSON turns the bytes of a message into {"0": 61, "1": 192, …} or {"type": "Buffer", "data": […]}.
+function reviveBytes(value: any): any {
+  if (value === null || typeof value !== 'object' || value instanceof Uint8Array) return value;
+  if (Array.isArray(value)) return value.map(reviveBytes);
+  if (value.type === 'Buffer' && Array.isArray(value.data)) return Buffer.from(value.data);
+
+  const keys = Object.keys(value);
+  if (keys.length && keys.every((key, index) => key === String(index)))
+    return Buffer.from(Object.values<number>(value));
+
+  return Object.fromEntries(keys.map((key) => [key, reviveBytes(value[key])]));
+}
+
 /**
  * What Baileys may receive from `getMessage`. It resends whatever comes back, so a miss is `undefined` and a message
- * from the other side never answers for ours. The stored JSON has `messageSecret` in base64 and Baileys wants bytes.
+ * from the other side never answers for ours. Bytes must be bytes again, or a media is resent without its key.
  */
 export function toBaileysMessage(
   stored: StoredMessage | undefined,
@@ -12,11 +25,12 @@ export function toBaileysMessage(
 ): proto.IMessage | undefined {
   if (!stored?.message || !!stored.key?.fromMe !== !!key.fromMe) return undefined;
 
-  const info = stored.message.messageContextInfo;
+  const message: proto.IMessage = reviveBytes(stored.message);
+  const info = message.messageContextInfo;
   const secret = info?.messageSecret as unknown;
-  if (typeof secret !== 'string') return stored.message;
+  if (typeof secret !== 'string') return message;
 
-  return { ...stored.message, messageContextInfo: { ...info, messageSecret: Buffer.from(secret, 'base64') } };
+  return { ...message, messageContextInfo: { ...info, messageSecret: Buffer.from(secret, 'base64') } };
 }
 
 /**
