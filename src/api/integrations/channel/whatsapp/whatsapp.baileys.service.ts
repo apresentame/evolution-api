@@ -81,11 +81,13 @@ import ffmpegPath from '@ffmpeg-installer/ffmpeg';
 import { Boom } from '@hapi/boom';
 import { createId as cuid } from '@paralleldrive/cuid2';
 import { Instance, Message } from '@prisma/client';
+import { toBaileysMessage, withoutMessageSecrets } from '@utils/baileysStore';
 import { createJid } from '@utils/createJid';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
 import { getAvailableNumbers } from '@utils/getAvailableNumbers';
 import { makeProxyAgent, makeProxyAgentUndici } from '@utils/makeProxyAgent';
 import { getOnWhatsappCache, removeOnWhatsappCache, saveOnWhatsappCache } from '@utils/onWhatsappCache';
+import { processSocketEvents } from '@utils/processSocketEvents';
 import { status } from '@utils/renderStatus';
 import { resolveWhatsappJid } from '@utils/resolveWhatsappJid';
 import { runWithTimeout } from '@utils/runWithTimeout';
@@ -126,6 +128,7 @@ import makeWASocket, {
   ParticipantAction,
   prepareWAMessageMedia,
   Product,
+  promiseTimeout,
   proto,
   UserFacingSocketConfig,
   WABrowserDescription,
@@ -428,6 +431,7 @@ export class BaileysStartupService extends ChannelStartupService {
       connection,
       hasQr: !!qr,
       statusCode,
+      reason: lastDisconnect?.error?.message,
       instanceName: this.instance.name,
       isDeleting: this.isDeleting,
       endSession: this.endSession,
@@ -475,7 +479,11 @@ export class BaileysStartupService extends ChannelStartupService {
 
       if (this.phoneNumber) {
         await delay(1000);
-        this.instance.qrcode.pairingCode = await this.client.requestPairingCode(this.phoneNumber);
+        // WhatsApp can refuse the code (rate limit, invalid number); the QR code still works.
+        this.instance.qrcode.pairingCode = await this.client.requestPairingCode(this.phoneNumber).catch((error) => {
+          this.logger.error(['Pairing code request refused', error?.message]);
+          return null;
+        });
       } else {
         this.instance.qrcode.pairingCode = null;
       }
@@ -763,12 +771,15 @@ export class BaileysStartupService extends ChannelStartupService {
       printQRInTerminal: false,
       auth: {
         creds: this.instance.authState.state.creds,
-        keys: makeCacheableSignalKeyStore(this.instance.authState.state.keys, P({ level: 'error' }) as any),
+        keys: makeCacheableSignalKeyStore(
+          withoutMessageSecrets(this.instance.authState.state.keys),
+          P({ level: 'error' }) as any,
+        ),
       },
       msgRetryCounterCache: this.msgRetryCounterCache,
       mediaCache: this.mediaCache,
       generateHighQualityLinkPreview: true,
-      getMessage: async (key) => (await this.getMessage(key)) as Promise<proto.IMessage>,
+      getMessage: async (key) => toBaileysMessage((await this.getMessage(key, true)) as proto.IWebMessageInfo, key),
       ...browserOptions,
       markOnlineOnConnect: this.localSettings.alwaysOnline,
       retryRequestDelayMs: 350,
@@ -1585,7 +1596,7 @@ export class BaileysStartupService extends ChannelStartupService {
                   { key: received.key, message: received?.message },
                   'buffer',
                   {},
-                  { logger: P({ level: 'error' }) as any, reuploadRequest: this.client.updateMediaMessage },
+                  { logger: P({ level: 'error' }) as any, reuploadRequest: this.requestMediaReupload },
                 );
 
                 if (buffer) {
@@ -1596,7 +1607,7 @@ export class BaileysStartupService extends ChannelStartupService {
                     { key: received.key, message: received?.message },
                     'buffer',
                     {},
-                    { logger: P({ level: 'error' }) as any, reuploadRequest: this.client.updateMediaMessage },
+                    { logger: P({ level: 'error' }) as any, reuploadRequest: this.requestMediaReupload },
                   );
 
                   if (buffer) {
@@ -1868,6 +1879,11 @@ export class BaileysStartupService extends ChannelStartupService {
       const readChatToUpdate: Record<string, true> = {}; // {remoteJid: true}
 
       for await (const { key, update } of args) {
+        // The vote itself already came in messages.upsert; without a status this would be reported as SERVER_ACK.
+        if (update.pollUpdates && update.status === undefined) {
+          continue;
+        }
+
         const keyAny = key as any;
         if (keyAny.remoteJid) {
           keyAny.remoteJid = keyAny.remoteJid.replace(/:.*$/, '');
@@ -2222,6 +2238,12 @@ export class BaileysStartupService extends ChannelStartupService {
     },
   };
 
+  // Baileys waits for the phone without a deadline, which would hold the whole event queue.
+  private requestMediaReupload = (message: WAMessage) =>
+    promiseTimeout<WAMessage>(20_000, (resolve, reject) => {
+      this.client.updateMediaMessage(message).then(resolve, reject);
+    });
+
   // A batch that never settles (media download, S3 upload, a WhatsApp query with no answer) used to hold the
   // whole queue: the instance kept sending but stopped receiving messages and receipts until reconnected.
   private async runEventBatch(events: string[], run: () => Promise<void>) {
@@ -2238,7 +2260,9 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   private eventHandler() {
-    this.client.ev.process(async (events) => {
+    const client = this.client;
+
+    processSocketEvents(client.ev, async (events) => {
       this.eventProcessingQueue = this.eventProcessingQueue.then(() =>
         this.runEventBatch(Object.keys(events), async () => {
           try {
@@ -2311,7 +2335,8 @@ export class BaileysStartupService extends ChannelStartupService {
                 this.sendDataWebhook(Events.CALL, call);
               }
 
-              if (events['connection.update']) {
+              // A replaced socket can close late; its close must not reconnect or log out the current one.
+              if (events['connection.update'] && client === this.client) {
                 this.connectionUpdate(events['connection.update']);
               }
 
@@ -2948,7 +2973,7 @@ export class BaileysStartupService extends ChannelStartupService {
               { key: messageRaw.key, message: messageRaw?.message },
               'buffer',
               {},
-              { logger: P({ level: 'error' }) as any, reuploadRequest: this.client.updateMediaMessage },
+              { logger: P({ level: 'error' }) as any, reuploadRequest: this.requestMediaReupload },
             );
 
             if (buffer) {
@@ -2959,7 +2984,7 @@ export class BaileysStartupService extends ChannelStartupService {
                 { key: messageRaw.key, message: messageRaw?.message },
                 'buffer',
                 {},
-                { logger: P({ level: 'error' }) as any, reuploadRequest: this.client.updateMediaMessage },
+                { logger: P({ level: 'error' }) as any, reuploadRequest: this.requestMediaReupload },
               );
 
               if (buffer) {
@@ -4333,7 +4358,7 @@ export class BaileysStartupService extends ChannelStartupService {
           { key: msg?.key, message: msg?.message },
           'buffer',
           {},
-          { logger: P({ level: 'error' }) as any, reuploadRequest: this.client.updateMediaMessage },
+          { logger: P({ level: 'error' }) as any, reuploadRequest: this.requestMediaReupload },
         );
       } catch {
         this.logger.error('Download Media failed, trying to retry in 5 seconds...');
