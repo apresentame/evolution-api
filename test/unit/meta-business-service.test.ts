@@ -240,7 +240,7 @@ describe('BusinessStartupService.eventHandler, incoming messages', () => {
     const service = fakeService();
     Object.assign(service, { localSettings: {}, localWebhook: {}, findSettings: vi.fn().mockResolvedValue({}) });
     Object.assign(service.prismaRepository, {
-      contact: { findFirst: vi.fn().mockResolvedValue(null), create: vi.fn(), updateMany: vi.fn() },
+      contact: { findFirst: vi.fn().mockResolvedValue(null), createMany: vi.fn(), updateMany: vi.fn() },
     });
     return service;
   }
@@ -313,7 +313,7 @@ describe('BusinessStartupService.eventHandler, incoming messages', () => {
 
     expect(sent(service, Events.MESSAGES_UPSERT)[0].key).toEqual(expect.objectContaining({ remoteJid: bsuid, bsuid }));
     expect(sent(service, Events.CONTACTS_UPSERT)[0].bsuid).toBe(bsuid);
-    const { data } = service.prismaRepository.contact.create.mock.calls[0][0];
+    const { data } = service.prismaRepository.contact.createMany.mock.calls[0][0];
     expect(data).toEqual({ remoteJid: bsuid, pushName: 'Ana', instanceId: 'instance-id' });
   });
 

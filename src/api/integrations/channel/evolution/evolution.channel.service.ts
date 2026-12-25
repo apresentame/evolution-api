@@ -250,9 +250,7 @@ export class EvolutionStartupService extends ChannelStartupService {
         data: contactRaw,
       });
     } else {
-      await this.prismaRepository.contact.create({
-        data: contactRaw,
-      });
+      await this.prismaRepository.contact.createMany({ data: contactRaw, skipDuplicates: true });
     }
 
     this.sendDataWebhook(Events.CONTACTS_UPSERT, contactRaw);

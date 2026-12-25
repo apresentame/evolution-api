@@ -1036,9 +1036,8 @@ export class BusinessStartupService extends ChannelStartupService {
 
         this.sendDataWebhook(Events.CONTACTS_UPSERT, contactRaw);
 
-        await this.prismaRepository.contact.create({
-          data: contactData,
-        });
+        // Two first messages at once both find no contact: the second insert must not fail.
+        await this.prismaRepository.contact.createMany({ data: contactData, skipDuplicates: true });
       }
       if (received.statuses) {
         for await (const item of received.statuses) {

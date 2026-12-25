@@ -11,9 +11,9 @@ export class RabbitmqController extends EventController implements EventControll
   private amqpConnection: amqp.Connection | null = null;
   private readonly logger = new Logger('RabbitmqController');
   private reconnectAttempts = 0;
-  private maxReconnectAttempts = 10;
   private reconnectDelay = 5000; // 5 seconds
   private isReconnecting = false;
+  private readonly boundQueues = new Set<string>();
 
   constructor(prismaRepository: PrismaRepository, waMonitor: WAMonitoringService) {
     super(prismaRepository, waMonitor, configService.get<Rabbitmq>('RABBITMQ')?.ENABLED, 'rabbitmq');
@@ -106,6 +106,7 @@ export class RabbitmqController extends EventController implements EventControll
 
           this.amqpConnection = connection;
           this.amqpChannel = channel;
+          this.boundQueues.clear();
           this.reconnectAttempts = 0; // Reset reconnect attempts on successful connection
           this.isReconnecting = false;
 
@@ -141,13 +142,6 @@ export class RabbitmqController extends EventController implements EventControll
   }
 
   private scheduleReconnect(): void {
-    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
-      this.logger.error(
-        `Maximum reconnect attempts (${this.maxReconnectAttempts}) reached. Stopping reconnection attempts.`,
-      );
-      return;
-    }
-
     if (this.isReconnecting) {
       return; // Already scheduled
     }
@@ -157,15 +151,11 @@ export class RabbitmqController extends EventController implements EventControll
 
     const delay = this.reconnectDelay * Math.pow(2, Math.min(this.reconnectAttempts - 1, 5)); // Exponential backoff with max delay
 
-    this.logger.info(
-      `Scheduling RabbitMQ reconnection attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts} in ${delay}ms`,
-    );
+    this.logger.info(`Scheduling RabbitMQ reconnection attempt ${this.reconnectAttempts} in ${delay}ms`);
 
     setTimeout(async () => {
       try {
-        this.logger.info(
-          `Attempting to reconnect to RabbitMQ (attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts})`,
-        );
+        this.logger.info(`Attempting to reconnect to RabbitMQ (attempt ${this.reconnectAttempts})`);
         await this.connect();
         this.logger.info('Successfully reconnected to RabbitMQ');
       } catch (error) {
@@ -197,6 +187,30 @@ export class RabbitmqController extends EventController implements EventControll
       return false;
     }
     return true;
+  }
+
+  // The callback API returns before the broker answers: a message published before the binding exists is dropped.
+  private async declareQueue(exchangeName: string, queueName: string, routingKey: string): Promise<void> {
+    const channel = this.amqpChannel;
+
+    channel.assertExchange(exchangeName, 'topic', { durable: true, autoDelete: false });
+    channel.assertQueue(queueName, { durable: true, autoDelete: false, arguments: { 'x-queue-type': 'quorum' } });
+
+    if (this.boundQueues.has(queueName)) {
+      channel.bindQueue(queueName, exchangeName, routingKey);
+      return;
+    }
+
+    await new Promise<void>((resolve, reject) => {
+      // A broker that stops answering must not hold the webhook, which is sent after this one.
+      const timer = setTimeout(resolve, 5000);
+      channel.bindQueue(queueName, exchangeName, routingKey, {}, (error) => {
+        clearTimeout(timer);
+        if (error) return reject(error);
+        this.boundQueues.add(queueName);
+        resolve();
+      });
+    });
   }
 
   public async emit({
@@ -252,24 +266,11 @@ export class RabbitmqController extends EventController implements EventControll
 
         while (retry < 3) {
           try {
-            await this.amqpChannel.assertExchange(exchangeName, 'topic', {
-              durable: true,
-              autoDelete: false,
-            });
-
             const eventName = event.replace(/_/g, '.').toLowerCase();
 
             const queueName = `${instanceName}.${eventName}`;
 
-            await this.amqpChannel.assertQueue(queueName, {
-              durable: true,
-              autoDelete: false,
-              arguments: {
-                'x-queue-type': 'quorum',
-              },
-            });
-
-            await this.amqpChannel.bindQueue(queueName, exchangeName, eventName);
+            await this.declareQueue(exchangeName, queueName, eventName);
 
             await this.amqpChannel.publish(exchangeName, event, Buffer.from(JSON.stringify(message)));
 
@@ -305,24 +306,11 @@ export class RabbitmqController extends EventController implements EventControll
 
       while (retry < 3) {
         try {
-          await this.amqpChannel.assertExchange(exchangeName, 'topic', {
-            durable: true,
-            autoDelete: false,
-          });
-
           const queueName = prefixKey
             ? `${prefixKey}.${event.replace(/_/g, '.').toLowerCase()}`
             : event.replace(/_/g, '.').toLowerCase();
 
-          await this.amqpChannel.assertQueue(queueName, {
-            durable: true,
-            autoDelete: false,
-            arguments: {
-              'x-queue-type': 'quorum',
-            },
-          });
-
-          await this.amqpChannel.bindQueue(queueName, exchangeName, event);
+          await this.declareQueue(exchangeName, queueName, event);
 
           await this.amqpChannel.publish(exchangeName, event, Buffer.from(JSON.stringify(message)));
 
@@ -380,20 +368,7 @@ export class RabbitmqController extends EventController implements EventControll
             : `${event.replace(/_/g, '.').toLowerCase()}`;
         const exchangeName = rabbitmqExchangeName;
 
-        await this.amqpChannel.assertExchange(exchangeName, 'topic', {
-          durable: true,
-          autoDelete: false,
-        });
-
-        await this.amqpChannel.assertQueue(queueName, {
-          durable: true,
-          autoDelete: false,
-          arguments: {
-            'x-queue-type': 'quorum',
-          },
-        });
-
-        await this.amqpChannel.bindQueue(queueName, exchangeName, event);
+        await this.declareQueue(exchangeName, queueName, event);
 
         this.logger.info(`Global queue initialized: ${queueName}`);
       } catch (error) {
@@ -410,20 +385,15 @@ export class RabbitmqController extends EventController implements EventControll
 
   public async cleanup(): Promise<void> {
     try {
-      if (this.amqpChannel) {
-        await this.amqpChannel.close();
-        this.amqpChannel = null;
-      }
-      if (this.amqpConnection) {
-        await this.amqpConnection.close();
-        this.amqpConnection = null;
-      }
+      // Closes the channel too. Closing the channel first threw when it was already closed, and leaked the connection.
+      this.amqpConnection?.close();
     } catch (error) {
       this.logger.warn({
         local: 'RabbitmqController.cleanup',
         message: 'Error during cleanup',
         error: error.message || error,
       });
+    } finally {
       this.amqpChannel = null;
       this.amqpConnection = null;
     }

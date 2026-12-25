@@ -16,7 +16,7 @@ function fakeService(Service: any) {
     logger: { log: vi.fn(), error: vi.fn(), verbose: vi.fn(), warn: vi.fn(), info: vi.fn() },
     sendDataWebhook: vi.fn(),
     prismaRepository: {
-      contact: { findFirst: vi.fn(), updateMany: vi.fn(), create: vi.fn() },
+      contact: { findFirst: vi.fn(), updateMany: vi.fn(), createMany: vi.fn() },
       chat: { findFirst: vi.fn(), create: vi.fn() },
     },
   });
@@ -35,7 +35,7 @@ describe('Baileys-only endpoints on the Cloud API and Evolution channels', () =>
     await expect(
       service[method]({ number, fullName: 'Ana', productId: '1', businessOwnerJid: number, productImage: 'x' }),
     ).rejects.toMatchObject({ status: 400 });
-    expect(service.prismaRepository.contact.create).not.toHaveBeenCalled();
+    expect(service.prismaRepository.contact.createMany).not.toHaveBeenCalled();
     expect(service.prismaRepository.contact.updateMany).not.toHaveBeenCalled();
   });
 });
