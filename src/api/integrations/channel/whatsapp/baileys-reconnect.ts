@@ -3,7 +3,7 @@ import { DisconnectReason } from 'baileys';
 // 440 (connectionReplaced) is left out on purpose: it reconnects, instead of closing the session and asking for a QR.
 const NO_RECONNECT = new Set<number>([DisconnectReason.loggedOut, DisconnectReason.forbidden, 402, 406]);
 
-const FIRST_DELAY_MS = 3_000;
+export const FIRST_RECONNECT_DELAY_MS = 3_000;
 export const MAX_RECONNECT_DELAY_MS = 60_000;
 
 /**
@@ -26,7 +26,7 @@ export function reconnectDelayMs(
     return false;
   }
 
-  return Math.min(FIRST_DELAY_MS * 2 ** Math.max(attempt - 1, 0), MAX_RECONNECT_DELAY_MS);
+  return Math.min(FIRST_RECONNECT_DELAY_MS * 2 ** Math.max(attempt - 1, 0), MAX_RECONNECT_DELAY_MS);
 }
 
 /** Stream errors that WhatsApp Web treats as a logout: code 516 or a `<conflict>` other than `replaced`. */

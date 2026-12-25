@@ -582,6 +582,34 @@ describe('BaileysStartupService contract', () => {
       expect(reconnect).not.toHaveBeenCalled();
     });
 
+    it('does not open a socket for an instance removed while the reconnect was already running', async () => {
+      const { default: authState } = await import('@utils/use-multi-file-auth-state-prisma');
+      let answer: (state: unknown) => void;
+      vi.mocked(authState).mockReturnValueOnce(new Promise((resolve) => (answer = resolve)) as any);
+      socketRef.config = null;
+
+      await close(428);
+      await vi.advanceTimersByTimeAsync(3_000);
+      expect(service.hasPendingReconnect).toBe(true);
+      service.endConnection();
+      answer({ state: { creds: {}, keys: {} } });
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(socketRef.config).toBeNull();
+      expect(service.isDeleting).toBe(true);
+      expect(service.hasPendingReconnect).toBe(false);
+    });
+
+    it('keeps trying after a manual connect that fails takes the place of the scheduled one', async () => {
+      const { default: authState } = await import('@utils/use-multi-file-auth-state-prisma');
+      await close(428);
+      vi.mocked(authState).mockRejectedValueOnce(new Error('database down'));
+
+      await expect(service.connectToWhatsapp()).rejects.toThrow();
+      expect(service.hasPendingReconnect).toBe(true);
+      service.endConnection();
+    });
+
     it('reconnects on the logout that follows a 515 restart', async () => {
       const reconnect = vi.spyOn(service, 'connectToWhatsapp').mockResolvedValue(socket);
 

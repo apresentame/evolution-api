@@ -1,4 +1,5 @@
 import { InstanceDto } from '@api/dto/instance.dto';
+import { FIRST_RECONNECT_DELAY_MS } from '@api/integrations/channel/whatsapp/baileys-reconnect';
 import { ProviderFiles } from '@api/provider/sessions';
 import { PrismaRepository } from '@api/repository/repository.service';
 import { channelController } from '@api/server.module';
@@ -308,7 +309,13 @@ export class WAMonitoringService {
       this.logger.info(
         `Auto-connecting instance "${instanceData.instanceName}" (status: ${instanceData.connectionStatus})`,
       );
-      await instance.connectToWhatsapp();
+      try {
+        await instance.connectToWhatsapp();
+      } catch (error) {
+        // Kept in memory and tried again; left out, the API would say it does not exist until the next restart.
+        if (!('scheduleReconnect' in instance)) throw error;
+        instance.scheduleReconnect(FIRST_RECONNECT_DELAY_MS);
+      }
     } else {
       this.logger.info(
         `Skipping auto-connect for instance "${instanceData.instanceName}" (status: ${instanceData.connectionStatus || 'close'})`,

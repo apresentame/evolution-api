@@ -1,9 +1,10 @@
 import { EventEmitter2 } from 'eventemitter2';
 import { describe, expect, it, vi } from 'vitest';
 
-vi.mock('@api/server.module', () => ({}));
+vi.mock('@api/server.module', () => ({ channelController: { init: vi.fn() } }));
 
 import { InstanceController } from '@api/controllers/instance.controller';
+import { channelController } from '@api/server.module';
 import { WAMonitoringService } from '@api/services/monitor.service';
 import { ConfigService } from '@config/env.config';
 
@@ -51,6 +52,25 @@ describe('InstanceController.logout', () => {
     instance.hasPendingReconnect = false;
     await controller.logout({ instanceName: 'dropped' });
     expect(instance.logoutInstance).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('WAMonitoringService boot', () => {
+  it('keeps an instance that could not connect, and has it try again', async () => {
+    const instance = {
+      setInstance: vi.fn(),
+      connectToWhatsapp: vi.fn(async () => {
+        throw new Error('database down');
+      }),
+      scheduleReconnect: vi.fn(),
+    };
+    vi.spyOn(channelController, 'init').mockReturnValueOnce(instance as any);
+    const monitor = Object.assign(Object.create(WAMonitoringService.prototype), { logger, waInstances: {} });
+
+    await monitor.setInstance({ instanceName: 'paired', connectionStatus: 'open' }, 0);
+
+    expect(monitor.waInstances.paired).toBe(instance);
+    expect(instance.scheduleReconnect).toHaveBeenCalledTimes(1);
   });
 });
 

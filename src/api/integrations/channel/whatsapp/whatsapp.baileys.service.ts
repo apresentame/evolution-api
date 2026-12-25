@@ -174,7 +174,13 @@ import sharp from 'sharp';
 import { PassThrough, Readable } from 'stream';
 import { v4 } from 'uuid';
 
-import { isLogoutStreamError, MAX_RECONNECT_DELAY_MS, ReconnectCircuit, reconnectDelayMs } from './baileys-reconnect';
+import {
+  FIRST_RECONNECT_DELAY_MS,
+  isLogoutStreamError,
+  MAX_RECONNECT_DELAY_MS,
+  ReconnectCircuit,
+  reconnectDelayMs,
+} from './baileys-reconnect';
 import { BaileysMessageProcessor } from './baileysMessage.processor';
 import { shouldPersistConnectionStatus } from './helpers/connectionStatus.helper';
 import { buildInteractiveBizNode, buildListBizNode, toNativeFlowButton } from './helpers/interactiveMessage.helper';
@@ -318,6 +324,8 @@ export class BaileysStartupService extends ChannelStartupService {
   private openedAt = Infinity;
   private reconnectCircuit = new ReconnectCircuit(this.configService.get<Baileys>('BAILEYS').RECONNECT);
   private reconnectTimer: NodeJS.Timeout | undefined;
+  private isReconnecting = false;
+  private stopCount = 0;
 
   // Cumulative history sync counters (reset on new sync or completion)
   private historySyncMessageCount = 0;
@@ -351,31 +359,35 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   public get hasPendingReconnect() {
-    return this.reconnectTimer !== undefined;
+    return this.reconnectTimer !== undefined || this.isReconnecting;
   }
 
   // Without this, a reconnect already scheduled opens a socket for an instance that was removed.
   public endConnection() {
     this.isDeleting = true;
     this.endSession = true;
+    this.stopCount++;
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
     this.client?.end(undefined);
   }
 
-  private scheduleReconnect(delayMs: number, eventOrder: number) {
+  public scheduleReconnect(delayMs: number, eventOrder = this.connectionEventOrder) {
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = setTimeout(async () => {
       this.reconnectTimer = undefined;
       const superseded = () => this.isDeleting || this.endSession || eventOrder !== this.connectionEventOrder;
       if (superseded()) return;
 
+      this.isReconnecting = true;
       try {
         await this.connectToWhatsapp(this.phoneNumber);
       } catch (error) {
         // Usually the database: no socket was created, so no close event would schedule the next attempt.
         this.logger.error({ message: 'Reconnect failed, trying again', error: error?.message ?? error });
         if (!superseded()) this.scheduleReconnect(Math.min(delayMs * 2, MAX_RECONNECT_DELAY_MS), eventOrder);
+      } finally {
+        this.isReconnecting = false;
       }
     }, delayMs);
   }
@@ -394,6 +406,7 @@ export class BaileysStartupService extends ChannelStartupService {
     // Mark instance as deleting to prevent reconnection attempts.
     this.isDeleting = true;
     this.endSession = true;
+    this.stopCount++;
     const eventOrder = ++this.connectionEventOrder;
 
     this.messageProcessor.onDestroy();
@@ -929,6 +942,7 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   private async createClient(number?: string): Promise<WASocket> {
+    const { stopCount } = this;
     this.instance.qrcode.pairingCode = null;
     this.instance.qrcode.pairingCodeError = undefined;
     this.instance.authState = await this.defineAuthState();
@@ -1037,6 +1051,8 @@ export class BaileysStartupService extends ChannelStartupService {
       },
     };
 
+    // A logout or a removal that came during the awaits above wins over this connection.
+    if (stopCount !== this.stopCount) throw new Error('The instance was stopped while it was connecting');
     this.isDeleting = false;
     this.endSession = false;
 
@@ -1097,6 +1113,7 @@ export class BaileysStartupService extends ChannelStartupService {
   }
 
   public async connectToWhatsapp(number?: string): Promise<WASocket> {
+    const wasWaiting = this.reconnectTimer !== undefined;
     clearTimeout(this.reconnectTimer);
     this.reconnectTimer = undefined;
     try {
@@ -1113,6 +1130,8 @@ export class BaileysStartupService extends ChannelStartupService {
       return await this.createClient(number);
     } catch (error) {
       this.logger.error(error);
+      // This call took the place of a scheduled reconnect, so failing must not leave the instance without one.
+      if (wasWaiting && !this.isDeleting) this.scheduleReconnect(FIRST_RECONNECT_DELAY_MS);
       throw new InternalServerErrorException(error?.toString());
     }
   }
