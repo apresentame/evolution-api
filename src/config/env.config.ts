@@ -189,6 +189,8 @@ export type Websocket = {
 
 export type WaBusiness = {
   TOKEN_WEBHOOK: string;
+  APP_SECRETS: string[];
+  RELAY_TOKEN: string;
   URL: string;
   VERSION: string;
   LANGUAGE: string;
@@ -730,6 +732,11 @@ export class ConfigService {
       },
       WA_BUSINESS: {
         TOKEN_WEBHOOK: process.env.WA_BUSINESS_TOKEN_WEBHOOK || 'evolution',
+        APP_SECRETS: (process.env.WA_BUSINESS_APP_SECRETS || '')
+          .split(',')
+          .map((secret) => secret.trim())
+          .filter(Boolean),
+        RELAY_TOKEN: process.env.WA_BUSINESS_RELAY_TOKEN || '',
         URL: process.env.WA_BUSINESS_URL || 'https://graph.facebook.com',
         VERSION: process.env.WA_BUSINESS_VERSION || 'v18.0',
         LANGUAGE: process.env.WA_BUSINESS_LANGUAGE || 'en',
