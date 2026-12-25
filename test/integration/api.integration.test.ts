@@ -104,10 +104,15 @@ describe('API integration (Baileys, no WhatsApp login)', () => {
     const created = await call('/instance/create', {
       method: 'POST',
       key: GLOBAL_API_KEY,
-      body: { instanceName: nameB, integration: 'WHATSAPP-BAILEYS' },
+      body: { instanceName: nameB, integration: 'WHATSAPP-BAILEYS', webhookUrl: 'https://example.com/hook' },
     });
     expect(created.status).toBe(201);
     tokenB = created.json?.hash;
+
+    // No event list means every event.
+    const webhook = await call(`/webhook/find/${nameB}`, { key: tokenB });
+    expect(webhook.json).toEqual(expect.objectContaining({ enabled: true, url: 'https://example.com/hook' }));
+    expect(webhook.json?.events).toContain('MESSAGES_UPSERT');
 
     const res = await call(`/instance/connectionState/${nameA}`, { key: tokenB });
     expect(res.status).toBe(401);

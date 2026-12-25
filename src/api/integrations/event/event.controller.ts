@@ -92,7 +92,7 @@ export class EventController {
     if (!data[this.name]?.enabled) {
       data[this.name].events = [];
     } else {
-      if (0 === data[this.name].events.length) {
+      if (!data[this.name].events?.length) {
         data[this.name].events = EventController.events;
       } else {
         data[this.name].events = EventController.normalizeEvents(data[this.name].events);

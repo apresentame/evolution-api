@@ -76,6 +76,7 @@ import {
   Chatwoot,
   ConfigService,
   configService,
+  ConfigSessionPhone,
   Database,
   Log,
   Openai,
@@ -166,6 +167,7 @@ import Long from 'long';
 import mimeTypes from 'mime-types';
 import NodeCache from 'node-cache';
 import cron from 'node-cron';
+import { release } from 'os';
 import { join } from 'path';
 import P from 'pino';
 import qrcode, { QRCodeToDataURLOptions } from 'qrcode';
@@ -1001,9 +1003,13 @@ export class BaileysStartupService extends ChannelStartupService {
       }
     }
 
+    const session = this.configService.get<ConfigSessionPhone>('CONFIG_SESSION_PHONE');
+
     const socketConfig: UserFacingSocketConfig = {
       ...options,
       version,
+      // The name the phone shows under Linked devices. Baileys sends it only when pairing, never on a reconnection.
+      browser: [session.CLIENT, session.NAME, release()],
       logger: P({ level: this.logBaileys }),
       printQRInTerminal: false,
       auth: {

@@ -321,6 +321,11 @@ describe('BaileysStartupService contract', () => {
     expect(socket.requestPairingCode).toHaveBeenCalledWith('5511999999999');
   });
 
+  it('pairs with the device name from CONFIG_SESSION_PHONE', () => {
+    const { CLIENT, NAME } = new ConfigService().get('CONFIG_SESSION_PHONE');
+    expect(socketRef.config.browser.slice(0, 2)).toEqual([CLIENT, NAME]);
+  });
+
   describe('pairing code', () => {
     const qrEvent = (code: string) =>
       vi.waitFor(
