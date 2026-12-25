@@ -81,6 +81,7 @@ import ffmpegPath from '@ffmpeg-installer/ffmpeg';
 import { Boom } from '@hapi/boom';
 import { createId as cuid } from '@paralleldrive/cuid2';
 import { Instance, Message } from '@prisma/client';
+import { toBaileysMessage, withoutMessageSecrets } from '@utils/baileysStore';
 import { createJid } from '@utils/createJid';
 import { fetchLatestWaWebVersion } from '@utils/fetchLatestWaWebVersion';
 import { getAvailableNumbers } from '@utils/getAvailableNumbers';
@@ -475,7 +476,11 @@ export class BaileysStartupService extends ChannelStartupService {
 
       if (this.phoneNumber) {
         await delay(1000);
-        this.instance.qrcode.pairingCode = await this.client.requestPairingCode(this.phoneNumber);
+        // WhatsApp can refuse the code (rate limit, invalid number); the QR code still works.
+        this.instance.qrcode.pairingCode = await this.client.requestPairingCode(this.phoneNumber).catch((error) => {
+          this.logger.error(['Pairing code request refused', error?.message]);
+          return null;
+        });
       } else {
         this.instance.qrcode.pairingCode = null;
       }
@@ -763,12 +768,15 @@ export class BaileysStartupService extends ChannelStartupService {
       printQRInTerminal: false,
       auth: {
         creds: this.instance.authState.state.creds,
-        keys: makeCacheableSignalKeyStore(this.instance.authState.state.keys, P({ level: 'error' }) as any),
+        keys: makeCacheableSignalKeyStore(
+          withoutMessageSecrets(this.instance.authState.state.keys),
+          P({ level: 'error' }) as any,
+        ),
       },
       msgRetryCounterCache: this.msgRetryCounterCache,
       mediaCache: this.mediaCache,
       generateHighQualityLinkPreview: true,
-      getMessage: async (key) => (await this.getMessage(key)) as Promise<proto.IMessage>,
+      getMessage: async (key) => toBaileysMessage((await this.getMessage(key, true)) as proto.IWebMessageInfo, key),
       ...browserOptions,
       markOnlineOnConnect: this.localSettings.alwaysOnline,
       retryRequestDelayMs: 350,
