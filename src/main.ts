@@ -19,6 +19,7 @@ import { onUnexpectedError } from '@config/error.config';
 import { Logger } from '@config/logger.config';
 import { ROOT_DIR } from '@config/path.config';
 import * as Sentry from '@sentry/node';
+import { isMetaWebhookPath } from '@utils/metaWebhookAuth';
 import { ServerUP } from '@utils/server-up';
 import axios from 'axios';
 import compression from 'compression';
@@ -64,7 +65,7 @@ async function bootstrap() {
       limit: '136mb',
       // The Meta signature covers the bytes as sent, so that route needs the body before parsing.
       verify: (req: Request, _res, raw) => {
-        if (req.path === '/webhook/meta') req['rawBody'] = raw;
+        if (isMetaWebhookPath(req.path)) req['rawBody'] = raw;
       },
     }),
     compression(),
