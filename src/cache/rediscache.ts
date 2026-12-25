@@ -114,15 +114,13 @@ export class RedisCache implements ICache {
   async keys(appendCriteria?: string) {
     try {
       const match = `${this.buildKey('')}${appendCriteria ? `${appendCriteria}:` : ''}*`;
-      const keys = [];
-      for await (const key of this.client.scanIterator({
-        MATCH: match,
-        COUNT: 100,
-      })) {
-        keys.push(key);
+      // Each step yields a batch of keys, and SCAN can return the same key more than once.
+      const keys = new Set<string>();
+      for await (const batch of this.client.scanIterator({ MATCH: match, COUNT: 100 })) {
+        for (const key of batch) keys.add(key.toString());
       }
 
-      return [...new Set(keys)];
+      return [...keys];
     } catch (error) {
       this.logger.error(error);
     }

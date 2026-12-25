@@ -76,6 +76,12 @@ export class EvoHubControlPlaneRouter extends RouterBroker {
         return res.status(422).json({ error: 'hub channel missing token or phone_number_id' });
       }
 
+      // The webhook finds the instance by phone_number_id, so a second one would send but never receive.
+      const linked = await prismaRepository.instance.findFirst({
+        where: { integration: Integration.EVOHUB, number: phoneNumberId },
+      });
+      if (linked) return res.status(409).json({ error: `channel already linked to instance "${linked.name}"` });
+
       // 2) ensure the inbound webhook on the hub BEFORE creating the Instance (provision
       //    registers it single-shot; without this the linked channel sends but never
       //    receives). The order is deliberate: on failure nothing was created, so the
