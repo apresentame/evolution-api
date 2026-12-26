@@ -3586,14 +3586,14 @@ export class BaileysStartupService extends ChannelStartupService {
     }
     if (status.type === 'image') {
       return {
-        content: { image: await this.downloadMediaBuffer(status.content), caption: status.caption },
+        content: { image: await this.mediaBuffer(status.content), caption: status.caption },
         option: { statusJidList: status.statusJidList },
       };
     }
 
     if (status.type === 'video') {
       return {
-        content: { video: await this.downloadMediaBuffer(status.content), caption: status.caption },
+        content: { video: await this.mediaBuffer(status.content), caption: status.caption },
         option: { statusJidList: status.statusJidList },
       };
     }
@@ -3635,6 +3635,11 @@ export class BaileysStartupService extends ChannelStartupService {
   private async downloadMediaBuffer(url: string): Promise<Buffer> {
     const response = await axios.get(url, { responseType: 'arraybuffer', ...publicHttpAgents() });
     return Buffer.from(response.data);
+  }
+
+  // An uploaded file arrives here as base64, which has no "scheme:".
+  private async mediaBuffer(source: string): Promise<Buffer> {
+    return /^[a-z]+:/i.test(source) ? this.downloadMediaBuffer(source) : Buffer.from(source, 'base64');
   }
 
   private async prepareMediaMessage(mediaMessage: MediaMessage) {
@@ -4167,9 +4172,7 @@ export class BaileysStartupService extends ChannelStartupService {
       }
     }
 
-    const audioBuffer = isURL(data.audio)
-      ? await this.downloadMediaBuffer(data.audio)
-      : Buffer.from(data.audio, 'base64');
+    const audioBuffer = await this.mediaBuffer(mediaData.audio);
 
     // Baileys computes seconds and waveform from the audio itself when they are missing.
     return await this.sendMessageWithTyping<AnyMessageContent>(
@@ -4987,7 +4990,7 @@ export class BaileysStartupService extends ChannelStartupService {
     try {
       const keys: proto.IMessageKey[] = [];
       data.playedMessages.forEach((played) => {
-        if (isJidGroup(played.remoteJid) || isPnUser(played.remoteJid)) {
+        if (!isJidBroadcast(played.remoteJid) && !isJidNewsletter(played.remoteJid)) {
           keys.push({ remoteJid: played.remoteJid, fromMe: played.fromMe, id: played.id });
         }
       });

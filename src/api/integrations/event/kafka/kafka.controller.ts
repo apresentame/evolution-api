@@ -12,7 +12,6 @@ export class KafkaController extends EventController implements EventControllerI
   private consumer: Consumer | null = null;
   private readonly logger = new Logger('KafkaController');
   private reconnectAttempts = 0;
-  private maxReconnectAttempts = 10;
   private reconnectDelay = 5000; // 5 seconds
   private isReconnecting = false;
 
@@ -202,13 +201,6 @@ export class KafkaController extends EventController implements EventControllerI
   }
 
   private scheduleReconnect(): void {
-    if (this.reconnectAttempts >= this.maxReconnectAttempts) {
-      this.logger.error(
-        `Maximum reconnect attempts (${this.maxReconnectAttempts}) reached. Stopping reconnection attempts.`,
-      );
-      return;
-    }
-
     if (this.isReconnecting) {
       return;
     }
@@ -218,15 +210,11 @@ export class KafkaController extends EventController implements EventControllerI
 
     const delay = this.reconnectDelay * Math.pow(2, Math.min(this.reconnectAttempts - 1, 5));
 
-    this.logger.info(
-      `Scheduling Kafka reconnection attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts} in ${delay}ms`,
-    );
+    this.logger.info(`Scheduling Kafka reconnection attempt ${this.reconnectAttempts} in ${delay}ms`);
 
     setTimeout(async () => {
       try {
-        this.logger.info(
-          `Attempting to reconnect to Kafka (attempt ${this.reconnectAttempts}/${this.maxReconnectAttempts})`,
-        );
+        this.logger.info(`Attempting to reconnect to Kafka (attempt ${this.reconnectAttempts})`);
         await this.connect();
         this.logger.info('Successfully reconnected to Kafka');
       } catch (error) {
