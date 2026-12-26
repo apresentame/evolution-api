@@ -29,11 +29,20 @@ describe('BaileysStartupService, read and played receipts', () => {
     expect(service.client.sendReceipts).toHaveBeenCalledWith([inGroup], 'played');
   });
 
-  it('accepts participant as optional and refuses it empty', () => {
+  it('accepts participant missing, empty or null, as the webhook itself sends it in a one-to-one chat', async () => {
     const read = (key: object) => validate({ readMessages: [key] }, readMessageSchema).valid;
     const played = (key: object) => validate({ playedMessages: [key] }, markMessageAsPlayedSchema).valid;
 
     expect([read(inGroup), read(inChat), played(inGroup), played(inChat)]).toEqual([true, true, true, true]);
-    expect([read({ ...inGroup, participant: '' }), played({ ...inGroup, participant: '' })]).toEqual([false, false]);
+    for (const empty of ['', null]) {
+      expect([read({ ...inChat, participant: empty }), played({ ...inChat, participant: empty })]).toEqual([
+        true,
+        true,
+      ]);
+    }
+
+    const service = fakeService();
+    await service.markMessageAsRead({ readMessages: [{ ...inChat, participant: '' }] });
+    expect(service.client.readMessages).toHaveBeenCalledWith([{ ...inChat, participant: undefined }]);
   });
 });

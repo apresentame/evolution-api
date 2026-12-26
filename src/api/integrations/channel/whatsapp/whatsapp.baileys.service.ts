@@ -5000,7 +5000,12 @@ export class BaileysStartupService extends ChannelStartupService {
       data.readMessages.forEach((read) => {
         if (!isJidBroadcast(read.remoteJid) && !isJidNewsletter(read.remoteJid)) {
           // In a group the receipt goes to the author of the message: without participant WhatsApp ignores it
-          keys.push({ remoteJid: read.remoteJid, fromMe: read.fromMe, id: read.id, participant: read.participant });
+          keys.push({
+            remoteJid: read.remoteJid,
+            fromMe: read.fromMe,
+            id: read.id,
+            participant: read.participant || undefined,
+          });
         }
       });
       await this.client.readMessages(keys);
@@ -5019,7 +5024,7 @@ export class BaileysStartupService extends ChannelStartupService {
             remoteJid: played.remoteJid,
             fromMe: played.fromMe,
             id: played.id,
-            participant: played.participant,
+            participant: played.participant || undefined,
           });
         }
       });
