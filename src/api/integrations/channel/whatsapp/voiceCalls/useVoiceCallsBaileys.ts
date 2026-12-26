@@ -162,6 +162,9 @@ export const useVoiceCallsBaileys = async (
         );
     }
 
+    // Each Baileys socket opens its own connection here; left open, it would keep answering with a dead socket.
+    if (connection === 'close') socket.disconnect();
+
     if (update.qr) {
       socket.timeout(1000).emit('connection.update:qr', update.qr);
     }

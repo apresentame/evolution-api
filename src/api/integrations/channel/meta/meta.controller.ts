@@ -15,7 +15,7 @@ export class MetaController extends ChannelController implements ChannelControll
   integrationEnabled: boolean;
 
   public async receiveWebhook(data: any) {
-    if (data.object !== 'whatsapp_business_account') {
+    if (data?.object !== 'whatsapp_business_account') {
       return {
         status: 'success',
       };
@@ -29,7 +29,7 @@ export class MetaController extends ChannelController implements ChannelControll
     // downstream chain (webhook fan-out with its own retries) can take minutes — but the changes inside
     // it are handled one at a time. Processing them in parallel would race on contact/chat creation and
     // could persist messages out of order, or a status before its own message.
-    const changes = (data.entry ?? []).flatMap((entry: any) => entry?.changes ?? []);
+    const changes = [data.entry ?? []].flat().flatMap((entry: any) => entry?.changes ?? []);
 
     void (async () => {
       for (const change of changes) {

@@ -1,4 +1,4 @@
-import { NumberBusiness } from '@api/dto/chat.dto';
+import { NumberBusiness, ReadMessageDto } from '@api/dto/chat.dto';
 import {
   ContactMessage,
   MediaMessage,
@@ -23,7 +23,11 @@ import { Events, wa } from '@api/types/wa.types';
 import { AudioConverter, Chatwoot, ConfigService, Database, Openai, S3, WaBusiness } from '@config/env.config';
 import { BadRequestException, InternalServerErrorException } from '@exceptions';
 import { createJid } from '@utils/createJid';
+import { detectAudioType } from '@utils/detectAudioType';
 import { isBsuid } from '@utils/isBsuid';
+import { jsonPath } from '@utils/jsonPath';
+import { normalizeFileName } from '@utils/normalizeSendMessageOptions';
+import { publicHttpAgents } from '@utils/outboundAddress';
 import { status } from '@utils/renderStatus';
 import { sendTelemetry } from '@utils/sendTelemetry';
 import axios from 'axios';
@@ -32,6 +36,24 @@ import EventEmitter2 from 'eventemitter2';
 import FormData from 'form-data';
 import mimeTypes from 'mime-types';
 import { join } from 'path';
+
+import { buildCloudApiStatusUpdate, getCloudApiStatusAction } from './cloud-api-status';
+
+const CLOUD_API_MESSAGE_TYPES = [
+  'text',
+  'image',
+  'video',
+  'audio',
+  'document',
+  'sticker',
+  'location',
+  'contacts',
+  'interactive',
+  'button',
+  'reaction',
+  'template',
+  'revoke',
+];
 
 export class BusinessStartupService extends ChannelStartupService {
   constructor(
@@ -76,7 +98,7 @@ export class BusinessStartupService extends ChannelStartupService {
     return message.document || message.image || message.audio || message.video;
   }
 
-  private async post(message: any, params: string) {
+  protected async post(message: any, params: string) {
     try {
       let urlServer = this.configService.get<WaBusiness>('WA_BUSINESS').URL;
       const version = this.configService.get<WaBusiness>('WA_BUSINESS').VERSION;
@@ -138,20 +160,19 @@ export class BusinessStartupService extends ChannelStartupService {
       // Conversation history sync (coexistence). It carries no single counterpart number and must not
       // go through the live message pipeline: it is only forwarded, and whoever consumes the webhook
       // decides when to turn it into conversations.
-      if (content.history) return this.historyHandle(content);
+      if (content.history) return await this.historyHandle(content);
 
       this.loadChatwoot();
 
-      let phoneNumber = null;
-      // get the phone number based on the possible bodies that came from meta webhook
-      if (content?.messages?.length && content?.messages[0]?.from) phoneNumber = content.messages[0].from;
-      else if (content?.statuses?.length && content?.statuses[0]?.recipient_id)
-        phoneNumber = content.statuses[0].recipient_id;
-      else if (content?.message_echoes?.length && content?.message_echoes[0]?.from)
-        phoneNumber = content.message_echoes[0].to;
+      const normalizedContent = this.normalizeWebhookContent(content);
+      const remoteId = this.resolveRemoteId(normalizedContent);
 
-      this.phoneNumber = createJid(phoneNumber);
-      this.eventHandler(content);
+      // Set before handling: statuses without a recipient fall back to it.
+      if (remoteId) {
+        this.phoneNumber = createJid(remoteId);
+      }
+
+      await this.eventHandler(normalizedContent);
     } catch (error) {
       this.logger.error(error);
       throw new InternalServerErrorException(error?.toString());
@@ -176,7 +197,89 @@ export class BusinessStartupService extends ChannelStartupService {
     });
   }
 
-  private async downloadMediaMessage(message: any) {
+  private normalizeWebhookContent(content: any) {
+    if (!content || typeof content !== 'object') return content;
+
+    const normalized = { ...content };
+    const messageEchoes = Array.isArray(normalized?.message_echoes) ? normalized.message_echoes : undefined;
+    const smbMessageEchoes = Array.isArray(normalized?.smb_message_echoes) ? normalized.smb_message_echoes : undefined;
+    const echoes = messageEchoes?.length ? messageEchoes : smbMessageEchoes?.length ? smbMessageEchoes : undefined;
+
+    if (!Array.isArray(normalized.messages) && Array.isArray(echoes) && echoes.length > 0) {
+      normalized.messages = echoes;
+    }
+
+    return normalized;
+  }
+
+  private normalizePhoneNumber(value?: string) {
+    return typeof value === 'string' ? value.replace(/\D/g, '') : '';
+  }
+
+  private resolveRemoteId(content: any) {
+    const firstMessage = content?.messages?.[0];
+    const recipient = content?.statuses?.[0]?.recipient_id;
+
+    const candidates = [firstMessage?.from, firstMessage?.to, recipient].filter(Boolean) as string[];
+    if (candidates.length === 0) return undefined;
+
+    const businessNumbers = [
+      this.normalizePhoneNumber(content?.metadata?.display_phone_number),
+      this.normalizePhoneNumber(content?.metadata?.phone_number_id),
+    ].filter(Boolean);
+
+    const externalCounterpart = candidates.find((candidate) => {
+      const normalizedCandidate = this.normalizePhoneNumber(candidate);
+      return normalizedCandidate && !businessNumbers.includes(normalizedCandidate);
+    });
+
+    return externalCounterpart ?? candidates[0];
+  }
+
+  // createJid strips every non-digit, which would destroy a BSUID.
+  private toRemoteJid(id: string) {
+    return isBsuid(id) ? id : createJid(id);
+  }
+
+  private isCloudApiEchoPayload(received: any) {
+    return (
+      (Array.isArray(received?.message_echoes) && received.message_echoes.length > 0) ||
+      (Array.isArray(received?.smb_message_echoes) && received.smb_message_echoes.length > 0)
+    );
+  }
+
+  private resolveMessageRemoteId(message: any, received: any) {
+    if (this.isCloudApiEchoPayload(received)) {
+      return message?.to ?? message?.to_user_id ?? message?.from;
+    }
+
+    // `from` is omitted when Meta cannot show the phone number.
+    return message?.from ?? message?.from_user_id ?? message?.to;
+  }
+
+  private isCloudApiFromMe(message: any, received: any) {
+    if (this.isCloudApiEchoPayload(received)) return true;
+
+    const from = this.normalizePhoneNumber(message?.from);
+    const displayPhone = this.normalizePhoneNumber(received?.metadata?.display_phone_number);
+    const phoneNumberId = this.normalizePhoneNumber(received?.metadata?.phone_number_id);
+
+    if (!from) return false;
+
+    return from === displayPhone || from === phoneNumberId;
+  }
+
+  private isCloudApiStatusFromMe(item: any, received: any) {
+    const recipient = this.normalizePhoneNumber(item?.recipient_id);
+    if (!recipient) return true;
+
+    const displayPhone = this.normalizePhoneNumber(received?.metadata?.display_phone_number);
+    const phoneNumberId = this.normalizePhoneNumber(received?.metadata?.phone_number_id);
+
+    return recipient !== displayPhone && recipient !== phoneNumberId;
+  }
+
+  protected async downloadMediaMessage(message: any) {
     try {
       const id = message[message.type].id;
       let urlServer = this.configService.get<WaBusiness>('WA_BUSINESS').URL;
@@ -198,6 +301,33 @@ export class BusinessStartupService extends ChannelStartupService {
       this.logger.error(`Error downloading media: ${e}`);
       throw e;
     }
+  }
+
+  // Transporte de download de mídia (metadata + binário) isolado num único ponto.
+  // A subclass EvoHub sobrescreve este helper para apontar a {HUB}/meta/${id}.
+  // Retorna `result` (metadata/headers da 1ª chamada) e `buffer` (arraybuffer da 2ª).
+  protected async fetchMediaFromGraph(id: string): Promise<{ result: any; buffer: any }> {
+    let urlServer = this.configService.get<WaBusiness>('WA_BUSINESS').URL;
+    const version = this.configService.get<WaBusiness>('WA_BUSINESS').VERSION;
+    urlServer = `${urlServer}/${version}/${id}`;
+    const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${this.token}` };
+
+    const result = await axios.get(urlServer, { headers });
+    const buffer = await axios.get(result.data.url, {
+      headers: { Authorization: `Bearer ${this.token}` },
+      responseType: 'arraybuffer',
+    });
+
+    return { result, buffer };
+  }
+
+  // Click to WhatsApp: Meta sends `referral` next to `context`, not inside it. Consumers read contextInfo.ad_info.
+  private applyAdReferral(messageRaw: any, message: any) {
+    const referral = message.referral ?? message.context?.referral;
+    if (!referral) return;
+
+    messageRaw.contextInfo = { ...messageRaw.contextInfo, ad_info: referral };
+    messageRaw.message = { ...messageRaw.message, contextInfo: messageRaw.contextInfo };
   }
 
   private messageMediaJson(received: any) {
@@ -346,20 +476,7 @@ export class BusinessStartupService extends ChannelStartupService {
 
       // Añadir contexto si existe
       if (message.context) {
-        const contextInfo: any = {};
-
-        // identifica a mensagem que foi respondida com o sticker
-        if (message.context?.id) {
-          contextInfo.stanzaId = message.context.id;
-        }
-
-        // provavelmente esse cenário nao aconteça com stickers
-        // mas para termos garantia que a informação seja recebida de todo modo
-        if (message.context?.referral) {
-          contextInfo.ad_info = message.context.referral;
-        }
-
-        content = { ...content, contextInfo: contextInfo };
+        content = { ...content, contextInfo: { stanzaId: message.context.id } };
       }
 
       return content;
@@ -381,19 +498,7 @@ export class BusinessStartupService extends ChannelStartupService {
     } else {
       content = { conversation: message.text.body };
       if (message.context) {
-        const contextInfo: any = {};
-
-        // mensagem que foi respondida
-        if (message.context?.id) {
-          contextInfo.stanzaId = message.context.id;
-        }
-
-        // aqui realmente extrai a informação relacionada com ads
-        if (message.context?.referral) {
-          contextInfo.ad_info = message.context.referral;
-        }
-
-        content = { ...content, contextInfo: contextInfo };
+        content = { ...content, contextInfo: { stanzaId: message.context.id } };
       }
     }
 
@@ -429,24 +534,22 @@ export class BusinessStartupService extends ChannelStartupService {
         result += `ORG:${contact.org.company};\n`;
       }
 
-      if (contact.emails) {
+      if (contact.emails?.[0]) {
         result += `EMAIL:${contact.emails[0].email}\n`;
       }
 
-      if (contact.urls) {
+      if (contact.urls?.[0]) {
         result += `URL:${contact.urls[0].url}\n`;
       }
 
-      if (!contact.phones[0]?.wa_id) {
-        contact.phones[0].wa_id = createJid(contact.phones[0].phone);
+      // A shared contact may come without any phone.
+      const phone = contact.phones?.[0];
+      if (phone) {
+        const waId = phone.wa_id ?? createJid(phone.phone);
+        result += `item1.TEL;waid=${waId}:${phone.phone}\n` + 'item1.X-ABLabel:Celular\n';
       }
 
-      result +=
-        `item1.TEL;waid=${contact.phones[0]?.wa_id}:${contact.phones[0].phone}\n` +
-        'item1.X-ABLabel:Celular\n' +
-        'END:VCARD';
-
-      return result;
+      return result + 'END:VCARD';
     };
 
     if (message.contacts.length === 1) {
@@ -456,8 +559,8 @@ export class BusinessStartupService extends ChannelStartupService {
       };
     } else {
       content.contactsArrayMessage = {
-        displayName: `${message.length} contacts`,
-        contacts: message.map((contact) => {
+        displayName: `${message.contacts.length} contacts`,
+        contacts: message.contacts.map((contact) => {
           return {
             displayName: contact.name.formatted_name,
             vcard: vcard(contact),
@@ -509,27 +612,37 @@ export class BusinessStartupService extends ChannelStartupService {
     try {
       let messageRaw: any;
       let pushName: any;
+      const incomingContact = received?.contacts?.[0];
 
-      if (received.contacts?.length) pushName = received.contacts[0]?.profile?.name ?? received.contacts[0]?.wa_id;
+      if (incomingContact) {
+        pushName = incomingContact?.profile?.name ?? incomingContact?.name ?? incomingContact?.wa_id ?? undefined;
+      }
 
       if (received.messages) {
-        const message = received.messages[0]; // Añadir esta línea para definir message
-        const fromMe =
-          message.from === received.metadata.phone_number_id || message.from === received.metadata.display_phone_number;
-        const remoteJid = createJid(fromMe ? message.to || this.phoneNumber : message.from || this.phoneNumber);
+        const message = received.messages[0];
+        const remoteId = this.resolveMessageRemoteId(message, received);
+        if (!remoteId) return;
 
-        let bsuid = null;
-        let parentBsuid = null;
+        const remoteJid = this.toRemoteJid(remoteId);
+        const contact = await this.prismaRepository.contact.findFirst({
+          where: { instanceId: this.instanceId, remoteJid },
+        });
 
-        if (message?.from_user_id) bsuid = message?.from_user_id;
-        if (message?.from_parent_user_id) parentBsuid = message?.from_parent_user_id;
+        if (!pushName) {
+          pushName = contact?.pushName ?? incomingContact?.user_id ?? incomingContact?.wa_id ?? undefined;
+        }
+
+        // Business Scoped User ID of the other side: the recipient on echoes, the sender otherwise.
+        const isEcho = this.isCloudApiEchoPayload(received);
+        const bsuid = (isEcho ? message.to_user_id : message.from_user_id) ?? null;
+        const parentBsuid = (isEcho ? message.to_parent_user_id : message.from_parent_user_id) ?? null;
 
         const key = {
           id: message.id,
-          remoteJid: remoteJid || bsuid,
-          fromMe,
-          bsuid, // Business Scoped User ID
-          parentBsuid, // Parent Business Scoped User ID
+          remoteJid,
+          fromMe: this.isCloudApiFromMe(message, received),
+          bsuid,
+          parentBsuid,
         };
 
         if (message.type === 'revoke') {
@@ -545,7 +658,7 @@ export class BusinessStartupService extends ChannelStartupService {
           const findMessage = await this.prismaRepository.message.findFirst({
             where: {
               instanceId: this.instanceId,
-              key: { path: ['id'], equals: originalMessageId },
+              key: { path: jsonPath('id'), equals: originalMessageId },
             },
           });
 
@@ -581,6 +694,7 @@ export class BusinessStartupService extends ChannelStartupService {
             message: {
               stickerMessage: message.sticker || {},
             },
+            contextInfo: message.context?.id ? { stanzaId: message.context.id } : undefined,
             messageType: 'stickerMessage',
             messageTimestamp: parseInt(message.timestamp) as number,
             source: 'unknown',
@@ -600,6 +714,8 @@ export class BusinessStartupService extends ChannelStartupService {
             source: 'unknown',
             instanceId: this.instanceId,
           };
+          // Before the upload, which stores the message.
+          this.applyAdReferral(messageRaw, message);
 
           if (this.configService.get<S3>('S3').ENABLE) {
             try {
@@ -612,16 +728,7 @@ export class BusinessStartupService extends ChannelStartupService {
                 this.logger.warn('Message detected as media but contains no valid media content');
               } else {
                 const id = message.messages[0][message.messages[0].type].id;
-                let urlServer = this.configService.get<WaBusiness>('WA_BUSINESS').URL;
-                const version = this.configService.get<WaBusiness>('WA_BUSINESS').VERSION;
-                urlServer = `${urlServer}/${version}/${id}`;
-                const headers = { 'Content-Type': 'application/json', Authorization: `Bearer ${this.token}` };
-                const result = await axios.get(urlServer, { headers });
-
-                const buffer = await axios.get(result.data.url, {
-                  headers: { Authorization: `Bearer ${this.token}` }, // Use apenas o token de autorização para download
-                  responseType: 'arraybuffer',
-                });
+                const { result, buffer } = await this.fetchMediaFromGraph(id);
 
                 let mediaType;
 
@@ -636,12 +743,8 @@ export class BusinessStartupService extends ChannelStartupService {
                 }
 
                 if (mediaType == 'video' && !this.configService.get<S3>('S3').SAVE_VIDEO) {
-                  this.logger?.info?.('Video upload attempted but is disabled by configuration.');
-                  return {
-                    success: false,
-                    message:
-                      'Video upload is currently disabled. Please contact support if you need this feature enabled.',
-                  };
+                  // Caught below: the message still reaches the webhook, only without the upload.
+                  throw new Error('Video upload is disabled by configuration (S3_SAVE_VIDEO)');
                 }
 
                 const mimetype = result.data?.mime_type || result.headers['content-type'];
@@ -732,16 +835,24 @@ export class BusinessStartupService extends ChannelStartupService {
             }
           } else {
             if (this.localWebhook.enabled && this.localWebhook.webhookBase64) {
-              const buffer = await this.downloadMediaMessage(received?.messages[0]);
-              messageRaw.message.base64 = buffer.toString('base64');
+              try {
+                const buffer = await this.downloadMediaMessage(received?.messages[0]);
+                messageRaw.message.base64 = buffer.toString('base64');
+              } catch (error) {
+                this.logger.error(['Error on download media', error?.message]);
+              }
             }
 
             // Processar OpenAI speech-to-text para áudio mesmo sem S3
             if (this.configService.get<Openai>('OPENAI').ENABLED && message.type === 'audio') {
               let openAiBase64 = messageRaw.message.base64;
               if (!openAiBase64) {
-                const buffer = await this.downloadMediaMessage(received?.messages[0]);
-                openAiBase64 = buffer.toString('base64');
+                try {
+                  const buffer = await this.downloadMediaMessage(received?.messages[0]);
+                  openAiBase64 = buffer.toString('base64');
+                } catch (error) {
+                  this.logger.error(['Error on download media', error?.message]);
+                }
               }
 
               const openAiDefaultSettings = await this.prismaRepository.openaiSetting.findFirst({
@@ -849,13 +960,34 @@ export class BusinessStartupService extends ChannelStartupService {
           };
         }
 
+        this.applyAdReferral(messageRaw, message);
+
         if (this.localSettings.readMessages) {
           // await this.client.readMessages([received.key]);
         }
 
-        this.logger.log(messageRaw);
+        this.logger.verbose({
+          event: Events.MESSAGES_UPSERT,
+          messageType: messageRaw.messageType,
+          fromMe: messageRaw.key?.fromMe === true,
+        });
 
         sendTelemetry(`received.message.${messageRaw.messageType ?? 'unknown'}`);
+
+        // Normalized order: Chatwoot first, then bot (consistent with Baileys channel)
+        if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
+          const chatwootSentMessage = await this.chatwootService.eventWhatsapp(
+            Events.MESSAGES_UPSERT,
+            { instanceName: this.instance.name, instanceId: this.instanceId },
+            messageRaw,
+          );
+
+          if (chatwootSentMessage) {
+            messageRaw.chatwootMessageId = chatwootSentMessage.id;
+            messageRaw.chatwootInboxId = chatwootSentMessage.inbox_id;
+            messageRaw.chatwootConversationId = chatwootSentMessage.conversation_id;
+          }
+        }
 
         this.sendDataWebhook(Events.MESSAGES_UPSERT, messageRaw);
 
@@ -866,61 +998,25 @@ export class BusinessStartupService extends ChannelStartupService {
           pushName: messageRaw.pushName,
         });
 
-        if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
-          const chatwootSentMessage = await this.chatwootService.eventWhatsapp(
-            Events.MESSAGES_UPSERT,
-            { instanceName: this.instance.name, instanceId: this.instanceId },
-            messageRaw,
-          );
-
-          if (chatwootSentMessage?.id) {
-            messageRaw.chatwootMessageId = chatwootSentMessage.id;
-            messageRaw.chatwootInboxId = chatwootSentMessage.id;
-            messageRaw.chatwootConversationId = chatwootSentMessage.id;
-          }
-        }
-
         if (!this.isMediaMessage(message) && message.type !== 'sticker') {
           await this.prismaRepository.message.create({
             data: messageRaw,
           });
         }
 
-        const contact = await this.prismaRepository.contact.findFirst({
-          where: { instanceId: this.instanceId, remoteJid: key.remoteJid },
-        });
+        const contactPhone = incomingContact?.profile?.phone ?? incomingContact?.wa_id ?? remoteId;
+        if (!contactPhone) return;
 
-        let contactRemoteJid: string = '';
+        const contactData = { remoteJid: this.toRemoteJid(contactPhone), pushName, instanceId: this.instanceId };
 
-        if (received?.contacts?.length) {
-          contactRemoteJid = received.contacts[0].profile?.phone;
-        } else if (bsuid) {
-          contactRemoteJid = bsuid;
-        } else {
-          contactRemoteJid = this.phoneNumber;
-        }
-
-        const contactRaw: any = {
-          remoteJid: contactRemoteJid,
-          pushName,
-          instanceId: this.instanceId,
-          bsuid,
-          parentBsuid,
-        };
-
-        if (contactRaw.remoteJid === 'status@broadcast') {
+        if (contactData.remoteJid === 'status@broadcast') {
           return;
         }
 
-        if (contact) {
-          const contactRaw: any = {
-            remoteJid: contactRemoteJid,
-            pushName,
-            instanceId: this.instanceId,
-            bsuid, // Business Scoped User ID
-            parentBsuid, // Parent Business Scoped User ID
-          };
+        // The Contact table has no BSUID columns: those go to the webhook only.
+        const contactRaw = { ...contactData, bsuid, parentBsuid };
 
+        if (contact) {
           this.sendDataWebhook(Events.CONTACTS_UPDATE, contactRaw);
 
           if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
@@ -932,107 +1028,120 @@ export class BusinessStartupService extends ChannelStartupService {
           }
 
           await this.prismaRepository.contact.updateMany({
-            where: { remoteJid: contact.remoteJid },
-            data: contactRaw,
+            where: { remoteJid: contact.remoteJid, instanceId: this.instanceId },
+            data: contactData,
           });
           return;
         }
 
         this.sendDataWebhook(Events.CONTACTS_UPSERT, contactRaw);
 
-        this.prismaRepository.contact.create({
-          data: contactRaw,
-        });
+        // Two first messages at once both find no contact: the second insert must not fail.
+        await this.prismaRepository.contact.createMany({ data: contactData, skipDuplicates: true });
       }
       if (received.statuses) {
         for await (const item of received.statuses) {
-          const statusBsuid = item.recipient_user_id ?? null;
-          const statusParentBsuid = item.recipient_parent_user_id ?? null;
+          try {
+            const action = getCloudApiStatusAction(item);
+            if (!action) {
+              this.logger.verbose('Ignoring webhook status without a valid id, status, or deletion signal');
+              continue;
+            }
 
-          const key = {
-            id: item.id,
-            remoteJid: statusBsuid ?? this.phoneNumber,
-            fromMe: this.phoneNumber === received.metadata.phone_number_id,
-            ...(statusBsuid && { bsuid: statusBsuid }),
-            ...(statusParentBsuid && { parentBsuid: statusParentBsuid }),
-          };
-          if (settings?.groups_ignore && key.remoteJid.includes('@g.us')) {
-            return;
-          }
-          if (key.remoteJid !== 'status@broadcast' && !key?.remoteJid?.match(/(:\d+)/)) {
-            const findMessage = await this.prismaRepository.message.findFirst({
-              where: {
-                instanceId: this.instanceId,
-                key: {
-                  path: ['id'],
-                  equals: key.id,
+            const statusBsuid = item.recipient_user_id ?? null;
+            const statusParentBsuid = item.recipient_parent_user_id ?? null;
+            const remoteId = item.recipient_id ?? statusBsuid ?? this.phoneNumber;
+            if (!remoteId) continue;
+
+            const key: any = {
+              id: action.id,
+              remoteJid: this.toRemoteJid(remoteId),
+              fromMe: this.isCloudApiStatusFromMe(item, received),
+              ...(statusBsuid && { bsuid: statusBsuid }),
+              ...(statusParentBsuid && { parentBsuid: statusParentBsuid }),
+            };
+            if (settings?.groups_ignore && key.remoteJid.includes('@g.us')) {
+              continue;
+            }
+            if (key.remoteJid !== 'status@broadcast' && !key?.remoteJid?.match(/(:\d+)/)) {
+              const findMessage = await this.prismaRepository.message.findFirst({
+                where: {
+                  instanceId: this.instanceId,
+                  key: {
+                    path: jsonPath('id'),
+                    equals: key.id,
+                  },
                 },
-              },
-            });
+              });
 
-            if (!findMessage) {
-              if (item.errors?.length) {
-                this.sendDataWebhook(Events.MESSAGES_UPDATE, {
+              if (!findMessage) {
+                // A refused send is never stored (see sendMessageWithTyping), so its errors only reach the webhook here.
+                if (action.type === 'update' && Array.isArray(item.errors) && item.errors.length) {
+                  this.sendDataWebhook(Events.MESSAGES_UPDATE, {
+                    keyId: key.id,
+                    remoteJid: key.remoteJid,
+                    fromMe: key.fromMe,
+                    participant: key.remoteJid,
+                    status: action.status.toUpperCase(),
+                    errors: item.errors,
+                    instanceId: this.instanceId,
+                  });
+                }
+                continue;
+              }
+
+              const findMessageKey: any = findMessage?.key ?? {};
+              if (findMessageKey?.remoteJid) {
+                key.remoteJid = findMessageKey.remoteJid;
+              }
+              if (typeof findMessageKey?.fromMe === 'boolean') {
+                key.fromMe = findMessageKey.fromMe;
+              }
+
+              if (action.type === 'delete') {
+                this.sendDataWebhook(Events.MESSAGES_DELETE, key);
+
+                const message: any = {
+                  messageId: findMessage.id,
                   keyId: key.id,
                   remoteJid: key.remoteJid,
                   fromMe: key.fromMe,
                   participant: key?.remoteJid,
-                  status: item.status.toUpperCase(),
-                  errors: item.errors,
+                  status: 'DELETED',
                   instanceId: this.instanceId,
+                };
+
+                await this.prismaRepository.messageUpdate.create({
+                  data: message,
                 });
+
+                if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
+                  this.chatwootService.eventWhatsapp(
+                    Events.MESSAGES_DELETE,
+                    { instanceName: this.instance.name, instanceId: this.instanceId },
+                    { key: key },
+                  );
+                }
+
+                continue;
               }
-              continue;
-            }
 
-            if (item.message === null && item.status === undefined) {
-              this.sendDataWebhook(Events.MESSAGES_DELETE, key);
+              const update = buildCloudApiStatusUpdate(action, findMessage.id, key, this.instanceId);
+              if (!update) continue;
 
-              const message: any = {
-                messageId: findMessage.id,
-                keyId: key.id,
-                remoteJid: key.remoteJid,
-                fromMe: key.fromMe,
-                participant: key?.remoteJid,
-                status: 'DELETED',
-                instanceId: this.instanceId,
-              };
+              this.sendDataWebhook(Events.MESSAGES_UPDATE, update.event);
 
               await this.prismaRepository.messageUpdate.create({
-                data: message,
+                data: update.data,
               });
 
-              if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED && this.localChatwoot?.enabled) {
-                this.chatwootService.eventWhatsapp(
-                  Events.MESSAGES_DELETE,
-                  { instanceName: this.instance.name, instanceId: this.instanceId },
-                  { key: key },
-                );
+              if (findMessage.webhookUrl) {
+                await axios.post(findMessage.webhookUrl, update.data);
               }
-
-              return;
             }
-
-            const message: any = {
-              messageId: findMessage.id,
-              keyId: key.id,
-              remoteJid: key.remoteJid,
-              fromMe: key.fromMe,
-              participant: key?.remoteJid,
-              status: item.status.toUpperCase(),
-              errors: item.errors?.length ? item.errors : undefined,
-              instanceId: this.instanceId,
-            };
-
-            this.sendDataWebhook(Events.MESSAGES_UPDATE, message);
-
-            await this.prismaRepository.messageUpdate.create({
-              data: message,
-            });
-
-            if (findMessage.webhookUrl) {
-              await axios.post(findMessage.webhookUrl, message);
-            }
+          } catch (error) {
+            // One status must not stop the rest of the batch.
+            this.logger.error(error);
           }
         }
       }
@@ -1113,7 +1222,6 @@ export class BusinessStartupService extends ChannelStartupService {
 
   protected async eventHandler(content: any) {
     try {
-      // Registro para depuración
       this.logger.log('Contenido recibido en eventHandler:');
       this.logger.log(JSON.stringify(content, null, 2));
 
@@ -1127,41 +1235,34 @@ export class BusinessStartupService extends ChannelStartupService {
         return;
       }
 
-      // due to coexistence webhook body, we need to check for two possible scenarios
-      let messages = [];
-      if (content?.messages?.length) messages = content.messages;
-      else if (content?.message_echoes?.length) messages = content.message_echoes;
+      if (content.messages && content.messages.length > 0) {
+        // messageHandle takes one message at a time; Meta may batch several in the same change.
+        for (const message of content.messages) {
+          this.logger.log(`Tipo de mensaje recibido: ${message?.type}`);
 
-      // If there are messages, check the type first
-      if (messages.length > 0) {
-        const message = messages[0];
-        this.logger.log(`Tipo de mensaje recibido: ${message.type}`);
+          if (!CLOUD_API_MESSAGE_TYPES.includes(message?.type)) {
+            this.logger.warn(`Tipo de mensaje no reconocido: ${message?.type}`);
+            continue;
+          }
 
-        // Verificamos el tipo de mensaje antes de procesarlo
-        if (
-          message.type === 'text' ||
-          message.type === 'image' ||
-          message.type === 'video' ||
-          message.type === 'audio' ||
-          message.type === 'document' ||
-          message.type === 'sticker' ||
-          message.type === 'location' ||
-          message.type === 'contacts' ||
-          message.type === 'interactive' ||
-          message.type === 'button' ||
-          message.type === 'reaction' ||
-          message.type === 'template'
-        ) {
-          // Procesar el mensaje normalmente
-          this.messageHandle({ ...content, messages }, database, settings);
-        } else if (message.type === 'revoke') {
-          this.messageHandle({ ...content, messages }, database, settings);
-        } else {
-          this.logger.warn(`Tipo de mensaje no reconocido: ${message.type}`);
+          const contact = content.contacts?.find(
+            (item: any) =>
+              (message.from && item.wa_id === message.from) ||
+              (message.from_user_id && item.user_id === message.from_user_id),
+          );
+
+          await this.messageHandle(
+            { ...content, messages: [message], contacts: contact ? [contact] : content.contacts, statuses: undefined },
+            database,
+            settings,
+          );
+        }
+
+        if (content.statuses) {
+          await this.messageHandle({ ...content, messages: undefined }, database, settings);
         }
       } else if (content.statuses) {
-        // Procesar actualizaciones de estado
-        this.messageHandle(content, database, settings);
+        await this.messageHandle(content, database, settings);
       } else {
         this.logger.warn('No se encontraron mensajes ni estados en el contenido recibido');
       }
@@ -1250,7 +1351,9 @@ export class BusinessStartupService extends ChannelStartupService {
           return await this.post(content, 'messages');
         }
         if (message['media']) {
-          const isImage = message['mimetype']?.startsWith('image/');
+          // `mimeTypes.lookup()` returns `false`, not `undefined`, when the URL has no file
+          // extension, and optional chaining only guards `null` and `undefined`.
+          const isImage = typeof message['mimetype'] === 'string' && message['mimetype'].startsWith('image/');
 
           content = {
             messaging_product: 'whatsapp',
@@ -1281,6 +1384,36 @@ export class BusinessStartupService extends ChannelStartupService {
           return await this.post(content, 'messages');
         }
         if (message['buttons']) {
+          const ctaUrlButton = message['buttons'].find((button) => button.type === 'cta_url');
+          if (ctaUrlButton) {
+            // WhatsApp Cloud API CTA URL button: a single tappable link button in a
+            // free-form (session) message. It cannot be combined with reply buttons.
+            content = {
+              messaging_product: 'whatsapp',
+              ...recipientField,
+              type: 'interactive',
+              interactive: {
+                type: 'cta_url',
+                body: {
+                  text: message['text'] || 'Select',
+                },
+                action: {
+                  name: 'cta_url',
+                  parameters: {
+                    display_text: ctaUrlButton.displayText ?? ctaUrlButton.url,
+                    url: ctaUrlButton.url,
+                  },
+                },
+              },
+            };
+            if (quoted) {
+              content.context = { message_id: quoted.id };
+            }
+            message = {
+              conversation: `${message['text'] || 'Select'}\n▶️ ${ctaUrlButton.displayText ?? ctaUrlButton.url}: ${ctaUrlButton.url}\n`,
+            };
+            return await this.post(content, 'messages');
+          }
           content = {
             messaging_product: 'whatsapp',
             ...recipientField,
@@ -1298,7 +1431,7 @@ export class BusinessStartupService extends ChannelStartupService {
           quoted ? (content.context = { message_id: quoted.id }) : content;
           let formattedText = '';
           for (const item of message['buttons']) {
-            formattedText += `▶️ ${item.reply?.title}\n`;
+            formattedText += `▶️ ${item.reply?.title ?? item.displayText}\n`;
           }
           message = { conversation: `${message['text'] || 'Select'}\n` + formattedText };
           return await this.post(content, 'messages');
@@ -1427,7 +1560,11 @@ export class BusinessStartupService extends ChannelStartupService {
         source: 'unknown',
       };
 
-      this.logger.log(messageRaw);
+      this.logger.verbose({
+        event: Events.SEND_MESSAGE,
+        messageType: messageRaw.messageType,
+        fromMe: messageRaw.key?.fromMe === true,
+      });
 
       this.sendDataWebhook(Events.SEND_MESSAGE, messageRaw);
 
@@ -1478,13 +1615,13 @@ export class BusinessStartupService extends ChannelStartupService {
     return res;
   }
 
-  private async getIdMedia(mediaMessage: any, isFile = false) {
+  protected async getIdMedia(mediaMessage: any, isFile = false) {
     try {
       const formData = new FormData();
 
       if (isFile === false) {
         if (isURL(mediaMessage.media)) {
-          const response = await axios.get(mediaMessage.media, { responseType: 'arraybuffer' });
+          const response = await axios.get(mediaMessage.media, { responseType: 'arraybuffer', ...publicHttpAgents() });
           const buffer = Buffer.from(response.data, 'base64');
           formData.append('file', buffer, {
             filename: mediaMessage.fileName || 'media',
@@ -1519,7 +1656,7 @@ export class BusinessStartupService extends ChannelStartupService {
       const res = await axios.post(url, formData, { headers });
       return res.data.id;
     } catch (error) {
-      this.logger.error(error.response.data);
+      this.logger.error(error.response?.data ?? error);
       throw new InternalServerErrorException(error?.toString() || error);
     }
   }
@@ -1571,7 +1708,7 @@ export class BusinessStartupService extends ChannelStartupService {
   }
 
   public async mediaMessage(data: SendMediaDto, file?: any, isIntegration = false) {
-    const mediaData: SendMediaDto = { ...data };
+    const mediaData: SendMediaDto = normalizeFileName({ ...data });
 
     if (file) mediaData.media = file.buffer.toString('base64');
 
@@ -1656,7 +1793,12 @@ export class BusinessStartupService extends ChannelStartupService {
         prepareMedia.id = audio;
         prepareMedia.type = 'link';
       } else if (audio && !file) {
-        mimetype = mimeTypes.lookup(prepareMedia.fileName);
+        // The base64 body carries no name or type, so use the real container instead of a fixed .mp3:
+        // Ogg/Opus voice notes uploaded as audio/mpeg are accepted by Meta but never delivered.
+        const audioType = detectAudioType(Buffer.from(audio.slice(0, 64), 'base64'));
+        prepareMedia.fileName = `${hash}.${audioType.extension}`;
+        prepareMedia.mimetype = audioType.mimetype;
+        mimetype = audioType.mimetype;
         const id = await this.getIdMedia(prepareMedia);
         prepareMedia.id = id;
         prepareMedia.type = 'id';
@@ -1706,11 +1848,26 @@ export class BusinessStartupService extends ChannelStartupService {
       throw new BadRequestException('Button texts cannot be repeated', 'Button IDs cannot be repeated.');
     }
 
+    // Meta limits the cta_url display text to 20 characters.
+    const invalidUrlButton = data.buttons.find(
+      (btn) => btn.type === 'url' && (!btn.displayText || btn.displayText.length > 20),
+    );
+    if (invalidUrlButton) {
+      throw new BadRequestException('A url button needs a displayText of up to 20 characters');
+    }
+
     return await this.sendMessageWithTyping(
       data.number,
       {
         text: !embeddedMedia?.mediaKey ? data.title : undefined,
         buttons: data.buttons.map((button) => {
+          if (button.type === 'url' && button.url) {
+            return {
+              type: 'cta_url',
+              displayText: button.displayText,
+              url: button.url,
+            };
+          }
           return {
             type: 'reply',
             reply: {
@@ -1935,6 +2092,15 @@ export class BusinessStartupService extends ChannelStartupService {
   public async pollMessage() {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }
+  public async pollVoteMessage() {
+    throw new BadRequestException('Método não disponível na WhatsApp Business API');
+  }
+  public async productMessage() {
+    throw new BadRequestException('Method not available on WhatsApp Business API');
+  }
+  public async eventResponseMessage() {
+    throw new BadRequestException('Método não disponível na WhatsApp Business API');
+  }
   public async statusMessage() {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }
@@ -1944,8 +2110,61 @@ export class BusinessStartupService extends ChannelStartupService {
   public async whatsappNumber() {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }
-  public async markMessageAsRead() {
-    throw new BadRequestException('Method not available on WhatsApp Business API');
+  public async markMessageAsRead(data: ReadMessageDto) {
+    try {
+      if (!data?.readMessages || data.readMessages.length === 0) {
+        throw new BadRequestException('readMessages must contain at least one message');
+      }
+
+      if (!this.token || !this.number) {
+        throw new BadRequestException('Instance token (Meta Access Token) or number (Phone Number ID) not configured');
+      }
+
+      for (const read of data.readMessages) {
+        const messageId = read?.id;
+
+        if (!messageId) {
+          throw new BadRequestException('Each readMessages entry must contain an id (wamid)');
+        }
+
+        const content = {
+          messaging_product: 'whatsapp',
+          status: 'read',
+          message_id: messageId,
+        };
+
+        const result = await this.post(content, 'messages');
+
+        // Meta returns { success: true } for status updates, while post() resolves
+        // with the Graph API error payload on failure — treat any error/message
+        // shaped response as a failure.
+        const isError =
+          !result ||
+          (result as any)?.error ||
+          (result as any)?.error_data ||
+          ((result as any)?.success !== true &&
+            !(result as any)?.messages &&
+            typeof (result as any)?.message === 'string');
+
+        if (isError) {
+          const metaMessage =
+            (result as any)?.error?.message ||
+            (result as any)?.message ||
+            JSON.stringify(result ?? 'Unknown Meta API error');
+          this.logger.error(`Meta markMessageAsRead failed for ${messageId}: ${metaMessage}`);
+          throw new BadRequestException(`Failed to mark message as read: ${metaMessage}`);
+        }
+      }
+
+      return { message: 'Messages marked as read', read: 'success' };
+    } catch (error) {
+      if (error?.status) {
+        throw error;
+      }
+
+      this.logger.error(`Error marking message as read: ${error?.toString()}`);
+      throw new BadRequestException('Failed to mark message as read', error?.toString());
+    }
   }
   public async archiveChat() {
     throw new BadRequestException('Method not available on WhatsApp Business API');
@@ -1972,6 +2191,9 @@ export class BusinessStartupService extends ChannelStartupService {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }
   public async fetchBusinessProfile() {
+    throw new BadRequestException('Method not available on WhatsApp Business API');
+  }
+  public async updateContact() {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }
   public async updateProfileName() {
@@ -2041,6 +2263,9 @@ export class BusinessStartupService extends ChannelStartupService {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }
   public async fetchLabels() {
+    throw new BadRequestException('Method not available on WhatsApp Business API');
+  }
+  public async syncLabels() {
     throw new BadRequestException('Method not available on WhatsApp Business API');
   }
   public async handleLabel() {

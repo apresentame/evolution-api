@@ -118,9 +118,42 @@ npm run start:prod
 ### Docker
 
 ```bash
-docker pull evoapicloud/evolution-api:latest
-docker run -p 8080:8080 --env-file .env evoapicloud/evolution-api:latest
+docker build -t evolution-api:local .
+docker run -p 8080:8080 --env-file .env evolution-api:local
 ```
+
+---
+
+## About this fork
+
+This is Apresenta.me's fork, not the official Evolution API. It follows the upstream releases and adds our own changes
+(Meta webhook signature, LID to phone mapping, official API calls and history, several webhook URLs per instance, among
+others). The upstream licensing client is not part of this fork, so there is no activation step. Evolution API is
+developed by Evolution Foundation; see `LICENSE`, `NOTICE` and `TRADEMARKS.md`.
+
+What differs from the official version:
+
+- 440 (session replaced by another client) reconnects, waiting longer each time, instead of closing the session.
+- `/webhook/evolution` requires the global api key, and `/webhook/evohub` requires `EVOLUTION_HUB_WEBHOOK_SECRET`.
+- Telemetry is off unless `TELEMETRY_ENABLED=true`; receipts per group member are off unless `WEBHOOK_GROUP_RECEIPTS=true`.
+- With several webhook URLs, the event suffix (`webhookByEvents`) goes only on the first one.
+- The manager is the previous one, so keep `AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES=true` if you use it.
+
+### Bringing in a new upstream release
+
+The history contains upstream's commits, so an update is an ordinary merge. Never cherry-pick or squash it.
+
+```bash
+git remote add upstream https://github.com/evolution-foundation/evolution-api.git   # once
+git fetch upstream && git switch -c feat/evolution-X.Y origin/main && git merge upstream/main
+```
+
+1. Remove again whatever comes back from the licensing client (`src/licensing`, `license.router.ts`) and the workflows that
+   publish images.
+2. Keep the newest Baileys of the two sides, and check its changelog.
+3. Run `npm run typecheck`, `npm test` and `npm run test:integration`, then start the image on a copy of the database.
+4. On a large `Message` table, create the new indexes with `CREATE INDEX CONCURRENTLY` before the deploy: the migrations
+   skip those that already exist, and the API stays up in the meantime.
 
 ---
 

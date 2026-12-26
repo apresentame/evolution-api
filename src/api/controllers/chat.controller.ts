@@ -5,6 +5,7 @@ import {
   DeleteMessage,
   getBase64FromMediaMessageDto,
   MarkChatUnreadDto,
+  MarkMessageAsPlayedDto,
   NumberDto,
   PrivacySettingDto,
   ProfileNameDto,
@@ -12,6 +13,7 @@ import {
   ProfileStatusDto,
   ReadMessageDto,
   SendPresenceDto,
+  UpdateContactDto,
   UpdateMessageDto,
   WhatsAppNumberDto,
 } from '@api/dto/chat.dto';
@@ -19,6 +21,7 @@ import { InstanceDto } from '@api/dto/instance.dto';
 import { Query } from '@api/repository/repository.service';
 import { WAMonitoringService } from '@api/services/monitor.service';
 import { Contact, Message, MessageUpdate } from '@prisma/client';
+import { assertPublicMediaUrl } from '@utils/outboundAddress';
 
 export class ChatController {
   constructor(private readonly waMonitor: WAMonitoringService) {}
@@ -29,6 +32,10 @@ export class ChatController {
 
   public async readMessage({ instanceName }: InstanceDto, data: ReadMessageDto) {
     return await this.waMonitor.waInstances[instanceName].markMessageAsRead(data);
+  }
+
+  public async markMessageAsPlayed({ instanceName }: InstanceDto, data: MarkMessageAsPlayedDto) {
+    return await this.waMonitor.waInstances[instanceName].markMessageAsPlayed(data);
   }
 
   public async archiveChat({ instanceName }: InstanceDto, data: ArchiveChatDto) {
@@ -49,6 +56,10 @@ export class ChatController {
 
   public async fetchProfile({ instanceName }: InstanceDto, data: NumberDto) {
     return await this.waMonitor.waInstances[instanceName].fetchProfile(instanceName, data.number);
+  }
+
+  public async fetchLid({ instanceName }: InstanceDto, data: NumberDto) {
+    return await this.waMonitor.waInstances[instanceName].getLid(data.number);
   }
 
   public async fetchContacts({ instanceName }: InstanceDto, query: Query<Contact>) {
@@ -95,11 +106,16 @@ export class ChatController {
     return await this.waMonitor.waInstances[instanceName].updateProfileName(data.name);
   }
 
+  public async updateContact({ instanceName }: InstanceDto, data: UpdateContactDto) {
+    return await this.waMonitor.waInstances[instanceName].updateContact(data);
+  }
+
   public async updateProfileStatus({ instanceName }: InstanceDto, data: ProfileStatusDto) {
     return await this.waMonitor.waInstances[instanceName].updateProfileStatus(data.status);
   }
 
   public async updateProfilePicture({ instanceName }: InstanceDto, data: ProfilePictureDto) {
+    await assertPublicMediaUrl(data.picture);
     return await this.waMonitor.waInstances[instanceName].updateProfilePicture(data.picture);
   }
 

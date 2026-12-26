@@ -31,7 +31,8 @@ export class CacheService {
         return JSON.parse(data, BufferJSON.reviver);
       }
 
-      return null;
+      // The Redis engine answers undefined when the read failed.
+      return data === undefined ? undefined : null;
     } catch (error) {
       this.logger.error(error);
       return null;
@@ -83,6 +84,13 @@ export class CacheService {
       this.logger.error(error);
       return false;
     }
+  }
+
+  async hFields(key: string, prefix: string): Promise<string[]> {
+    if (!this.cache) {
+      return [];
+    }
+    return this.cache.hFields(key, prefix);
   }
 
   async deleteAll(appendCriteria?: string) {

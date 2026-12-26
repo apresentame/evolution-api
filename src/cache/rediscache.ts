@@ -20,7 +20,7 @@ export class RedisCache implements ICache {
   }
   async get(key: string): Promise<any> {
     try {
-      return JSON.parse(await this.client.get(this.buildKey(key)));
+      return JSON.parse((await this.client.get(this.buildKey(key))) as string);
     } catch (error) {
       this.logger.error(error);
     }
@@ -28,7 +28,7 @@ export class RedisCache implements ICache {
 
   async hGet(key: string, field: string) {
     try {
-      const data = await this.client.hGet(this.buildKey(key), field);
+      const data = (await this.client.hGet(this.buildKey(key), field)) as string;
 
       if (data) {
         return JSON.parse(data, BufferJSON.reviver);
@@ -37,6 +37,22 @@ export class RedisCache implements ICache {
       return null;
     } catch (error) {
       this.logger.error(error);
+    }
+  }
+
+  async hFields(key: string, prefix: string) {
+    try {
+      const match = `${prefix.replace(/[*?[\]\\]/g, '\\$&')}*`;
+      // HSCAN can return the same field more than once while the hash is rehashed.
+      const fields = new Set<string>();
+      for await (const entries of this.client.hScanIterator(this.buildKey(key), { MATCH: match, COUNT: 500 })) {
+        for (const { field } of entries) fields.add(field.toString());
+      }
+
+      return [...fields];
+    } catch (error) {
+      this.logger.error(error);
+      return [];
     }
   }
 
@@ -98,15 +114,13 @@ export class RedisCache implements ICache {
   async keys(appendCriteria?: string) {
     try {
       const match = `${this.buildKey('')}${appendCriteria ? `${appendCriteria}:` : ''}*`;
-      const keys = [];
-      for await (const key of this.client.scanIterator({
-        MATCH: match,
-        COUNT: 100,
-      })) {
-        keys.push(key);
+      // Each step yields a batch of keys, and SCAN can return the same key more than once.
+      const keys = new Set<string>();
+      for await (const batch of this.client.scanIterator({ MATCH: match, COUNT: 100 })) {
+        for (const key of batch) keys.add(key.toString());
       }
 
-      return [...new Set(keys)];
+      return [...keys];
     } catch (error) {
       this.logger.error(error);
     }

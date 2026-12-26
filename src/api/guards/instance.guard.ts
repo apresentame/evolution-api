@@ -2,6 +2,7 @@ import { InstanceDto } from '@api/dto/instance.dto';
 import { cache, prismaRepository, waMonitor } from '@api/server.module';
 import { CacheConf, configService } from '@config/env.config';
 import { BadRequestException, ForbiddenException, InternalServerErrorException, NotFoundException } from '@exceptions';
+import { matchedRoute } from '@utils/matchedRoute';
 import { NextFunction, Request, Response } from 'express';
 
 async function getInstance(instanceName: string) {
@@ -23,7 +24,7 @@ async function getInstance(instanceName: string) {
 }
 
 export async function instanceExistsGuard(req: Request, _: Response, next: NextFunction) {
-  if (req.originalUrl.includes('/instance/create') || req.originalUrl.includes('/instance/fetchInstances')) {
+  if (['/instance/create', '/instance/fetchInstances'].includes(matchedRoute(req))) {
     return next();
   }
 
@@ -40,8 +41,13 @@ export async function instanceExistsGuard(req: Request, _: Response, next: NextF
 }
 
 export async function instanceLoggedGuard(req: Request, _: Response, next: NextFunction) {
-  if (req.originalUrl.includes('/instance/create')) {
-    const instance = req.body as InstanceDto;
+  if (matchedRoute(req) === '/instance/create') {
+    // Express 5 leaves req.body undefined without a body. Trimmed here because the controller saves the trimmed name.
+    const instance = (req.body ?? {}) as InstanceDto;
+    if (typeof instance.instanceName === 'string') instance.instanceName = instance.instanceName.trim();
+    // Without a name the route's own validation answers, instead of 'This name "undefined" is already in use'.
+    if (!instance.instanceName) return next();
+
     if (await getInstance(instance.instanceName)) {
       throw new ForbiddenException(`This name "${instance.instanceName}" is already in use.`);
     }

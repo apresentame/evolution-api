@@ -3,7 +3,8 @@ import { CacheService } from '@api/services/cache.service';
 import { CacheConf, configService } from '@config/env.config';
 import { Logger } from '@config/logger.config';
 import { INSTANCE_DIR } from '@config/path.config';
-import { AuthenticationState, BufferJSON, initAuthCreds, WAProto as proto } from 'baileys';
+import { decodeFileId, idsOfType } from '@utils/auth-state-key-ids';
+import { AuthenticationState, BufferJSON, initAuthCreds, SignalDataTypeMap, WAProto as proto } from 'baileys';
 import fs from 'fs/promises';
 import path from 'path';
 
@@ -44,11 +45,10 @@ export async function saveKey(sessionId: string, keyJson: any): Promise<any> {
   }
 }
 
+// A database error reaches the caller: taken as "no session", it would replace the stored credentials with new ones.
 export async function getAuthKey(sessionId: string): Promise<any> {
+  const auth = await prismaRepository.session.findUnique({ where: { sessionId: sessionId } });
   try {
-    const register = await keyExists(sessionId);
-    if (!register) return null;
-    const auth = await prismaRepository.session.findUnique({ where: { sessionId: sessionId } });
     return JSON.parse(auth?.creds);
   } catch {
     return null;
@@ -105,24 +105,19 @@ export default async function useMultiFileAuthStatePrisma(
   }
 
   async function readData(key: string): Promise<any> {
+    if (key === 'creds') {
+      const creds = await getAuthKey(sessionId);
+      return creds && JSON.parse(creds, BufferJSON.reviver);
+    }
+
     try {
-      let rawData;
       const cacheConfig = configService.get<CacheConf>('CACHE');
 
-      if (key != 'creds') {
-        if (cacheConfig.REDIS.ENABLED) {
-          return await cache.hGet(sessionId, key);
-        } else {
-          if (!(await fileExists(localFile(key)))) return null;
-          rawData = await fs.readFile(localFile(key), { encoding: 'utf-8' });
-          return JSON.parse(rawData, BufferJSON.reviver);
-        }
-      } else {
-        rawData = await getAuthKey(sessionId);
+      if (cacheConfig.REDIS.ENABLED) {
+        return await cache.hGet(sessionId, key);
       }
-
-      const parsedData = JSON.parse(rawData, BufferJSON.reviver);
-      return parsedData;
+      if (!(await fileExists(localFile(key)))) return null;
+      return JSON.parse(await fs.readFile(localFile(key), { encoding: 'utf-8' }), BufferJSON.reviver);
     } catch {
       return null;
     }
@@ -166,6 +161,17 @@ export default async function useMultiFileAuthStatePrisma(
     await deleteAuthKey(sessionId);
   }
 
+  async function listIds(type: keyof SignalDataTypeMap): Promise<string[]> {
+    if (configService.get<CacheConf>('CACHE').REDIS.ENABLED) {
+      return idsOfType(type, await cache.hFields(sessionId, `${type}-`));
+    }
+
+    const files = await fs.readdir(localFolder).catch((): string[] => []);
+    const names = files.filter((file) => file.endsWith('.json')).map((file) => file.slice(0, -'.json'.length));
+
+    return idsOfType(type, names).map((id) => decodeFileId(type, id));
+  }
+
   let creds = await readData('creds');
   if (!creds) {
     creds = initAuthCreds();
@@ -201,6 +207,9 @@ export default async function useMultiFileAuthStatePrisma(
             }
           }
           await Promise.all(tasks);
+        },
+        listIds: async function* (type) {
+          yield* await listIds(type);
         },
       },
     },

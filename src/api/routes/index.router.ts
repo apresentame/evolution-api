@@ -49,14 +49,10 @@ const packageJson = JSON.parse(fs.readFileSync('./package.json', 'utf8'));
 const metricsIPWhitelist = (req: Request, res: Response, next: NextFunction) => {
   const metricsConfig = configService.get('METRICS');
   const allowedIPs = metricsConfig.ALLOWED_IPS?.split(',').map((ip) => ip.trim()) || ['127.0.0.1'];
-  const clientIPs = [
-    req.ip,
-    req.connection.remoteAddress,
-    req.socket.remoteAddress,
-    req.headers['x-forwarded-for'],
-  ].filter((ip) => ip !== undefined);
+  // X-Forwarded-For is written by the client, so it proves nothing.
+  const clientIPs = [req.ip, req.socket.remoteAddress].map((ip) => ip?.replace(/^::ffff:/, ''));
 
-  if (allowedIPs.filter((ip) => clientIPs.includes(ip)) === 0) {
+  if (!allowedIPs.some((ip) => clientIPs.includes(ip))) {
     return res.status(403).send('Forbidden: IP not allowed');
   }
 
@@ -167,8 +163,10 @@ if (!serverConfig.DISABLE_MANAGER) router.use('/manager', new ViewsRouter().rout
 const passkeyConfig = configService.get<Passkey>('PASSKEY');
 if (passkeyConfig.ENABLED) router.use('/', new PasskeyRouter().router);
 
-router.get('/assets/*', (req, res) => {
-  const fileName = req.params[0];
+router.get('/assets/*splat', (req, res) => {
+  // Express 5 (path-to-regexp v8): wildcard nomeado captura segmentos como array
+  const splat = req.params.splat as unknown as string | string[] | undefined;
+  const fileName = Array.isArray(splat) ? splat.join('/') : (splat ?? '');
 
   // Security: Reject paths containing traversal patterns
   if (!fileName || fileName.includes('..') || fileName.includes('\\') || path.isAbsolute(fileName)) {

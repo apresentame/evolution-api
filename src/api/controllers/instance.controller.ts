@@ -36,7 +36,11 @@ export class InstanceController {
   private readonly logger = new Logger('InstanceController');
 
   public async createInstance(instanceData: InstanceDto) {
+    let saved = false;
+
     try {
+      instanceData.instanceName = instanceData.instanceName?.trim();
+
       const instance = channelController.init(instanceData, {
         configService: this.configService,
         eventEmitter: this.eventEmitter,
@@ -72,6 +76,7 @@ export class InstanceController {
         businessId: instanceData.businessId,
         status: instanceData.status,
       });
+      saved = true;
 
       instance.setInstance({
         instanceName: instanceData.instanceName,
@@ -155,6 +160,10 @@ export class InstanceController {
           await instance.connectToWhatsapp(instanceData.number);
           await delay(5000);
           getQrcode = instance.qrCode;
+        }
+
+        if (instanceData.integration === Integration.EVOLUTION) {
+          await instance.connectToWhatsapp();
         }
 
         const result = {
@@ -301,7 +310,8 @@ export class InstanceController {
         },
       };
     } catch (error) {
-      this.waMonitor.deleteInstance(instanceData.instanceName);
+      // A failed save (name already taken) must not delete the instance that owns the name.
+      if (saved) this.waMonitor.deleteInstance(instanceData.instanceName);
       this.logger.error(isArray(error.message) ? error.message[0] : error.message);
       throw new BadRequestException(isArray(error.message) ? error.message[0] : error.message);
     }
@@ -340,7 +350,7 @@ export class InstanceController {
       };
     } catch (error) {
       this.logger.error(error);
-      return { error: true, message: error.toString() };
+      return { error: true, message: error?.message ?? String(error) };
     }
   }
 
@@ -370,9 +380,14 @@ export class InstanceController {
         };
       }
 
-      // Fallback for Baileys (uses different mechanism)
       if (state === 'open' || state === 'connecting') {
         if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED) instance.clearCacheChatwoot();
+
+        if (typeof instance.restartConnection === 'function') {
+          await instance.restartConnection();
+          await delay(2000);
+          return instance.qrCode;
+        }
 
         instance.client?.ws?.close();
         instance.client?.end(new Error('restart'));
@@ -387,7 +402,7 @@ export class InstanceController {
       };
     } catch (error) {
       this.logger.error(error);
-      return { error: true, message: error.toString() };
+      return { error: true, message: error?.message ?? String(error) };
     }
   }
 
@@ -412,6 +427,28 @@ export class InstanceController {
 
   public async fetchInstances({ instanceName, instanceId, number }: InstanceDto, key: string) {
     const env = this.configService.get<Auth>('AUTHENTICATION').API_KEY;
+    const exposeToken = this.configService.get<Auth>('AUTHENTICATION').EXPOSE_IN_FETCH_INSTANCES;
+    const hideTokens = (instances: any[]) => {
+      if (exposeToken) return instances;
+
+      const without = (relation: Record<string, any> | null | undefined, secret: string) => {
+        if (!relation) return relation;
+        const publicRelation = { ...relation };
+        delete publicRelation[secret];
+        return publicRelation;
+      };
+
+      return instances.map((instance) => {
+        const publicInstance = {
+          ...instance,
+          Chatwoot: without(instance.Chatwoot, 'token'),
+          Proxy: without(instance.Proxy, 'password'),
+          Setting: without(instance.Setting, 'wavoipToken'),
+        };
+        delete publicInstance.token;
+        return publicInstance;
+      });
+    };
 
     if (env.KEY !== key) {
       const instancesByKey = await this.prismaRepository.instance.findMany({
@@ -425,19 +462,19 @@ export class InstanceController {
       if (instancesByKey.length > 0) {
         const names = instancesByKey.map((instance) => instance.name);
 
-        return this.waMonitor.instanceInfo(names);
+        return hideTokens(await this.waMonitor.instanceInfo(names));
       } else {
         throw new UnauthorizedException();
       }
     }
 
     if (instanceId || number) {
-      return this.waMonitor.instanceInfoById(instanceId, number);
+      return hideTokens(await this.waMonitor.instanceInfoById(instanceId, number));
     }
 
     const instanceNames = instanceName ? [instanceName] : null;
 
-    return this.waMonitor.instanceInfo(instanceNames);
+    return hideTokens(await this.waMonitor.instanceInfo(instanceNames));
   }
 
   public async setPresence({ instanceName }: InstanceDto, data: SetPresenceDto) {
@@ -447,8 +484,11 @@ export class InstanceController {
   public async logout({ instanceName }: InstanceDto) {
     const { instance } = await this.connectionState({ instanceName });
 
-    if (instance.state === 'close') {
-      throw new BadRequestException('The "' + instanceName + '" instance is not connected');
+    // Idempotente: se já está desconectada, retorna sucesso silenciosamente.
+    // Evita falhar o fluxo de delete do painel, que sempre chama logout antes do delete.
+    // Between a drop and its reconnect the state is also 'close', but the session would come back by itself.
+    if (instance.state === 'close' && !this.waMonitor.waInstances[instanceName]?.hasPendingReconnect) {
+      return { status: 'SUCCESS', error: false, response: { message: 'Instance was already disconnected' } };
     }
 
     try {
@@ -456,33 +496,41 @@ export class InstanceController {
 
       return { status: 'SUCCESS', error: false, response: { message: 'Instance logged out' } };
     } catch (error) {
-      throw new InternalServerErrorException(error.toString());
+      throw new InternalServerErrorException(error?.message ?? String(error));
     }
   }
 
   public async deleteInstance({ instanceName }: InstanceDto) {
     const { instance } = await this.connectionState({ instanceName });
+
+    const waInstances = this.waMonitor.waInstances[instanceName];
+
     try {
-      const waInstances = this.waMonitor.waInstances[instanceName];
       if (this.configService.get<Chatwoot>('CHATWOOT').ENABLED) waInstances?.clearCacheChatwoot();
-
-      if (instance.state === 'connecting' || instance.state === 'open') {
-        await this.logout({ instanceName });
-      }
-
-      try {
-        waInstances?.sendDataWebhook(Events.INSTANCE_DELETE, {
-          instanceName,
-          instanceId: waInstances.instanceId,
-        });
-      } catch (error) {
-        this.logger.error(error);
-      }
-
-      this.eventEmitter.emit('remove.instance', instanceName, 'inner');
-      return { status: 'SUCCESS', error: false, response: { message: 'Instance deleted' } };
     } catch (error) {
-      throw new BadRequestException(error.toString());
+      this.logger.warn(`clearCacheChatwoot failed for "${instanceName}": ${error?.message ?? String(error)}`);
     }
+
+    if (instance.state === 'connecting' || instance.state === 'open') {
+      try {
+        await this.logout({ instanceName });
+      } catch (error) {
+        this.logger.warn(
+          `Logout failed for "${instanceName}": ${error?.message ?? String(error)}. Continuing cleanup.`,
+        );
+      }
+    }
+
+    try {
+      waInstances?.sendDataWebhook(Events.INSTANCE_DELETE, {
+        instanceName,
+        instanceId: waInstances?.instanceId,
+      });
+    } catch (error) {
+      this.logger.error(error);
+    }
+
+    this.eventEmitter.emit('remove.instance', instanceName, 'inner');
+    return { status: 'SUCCESS', error: false, response: { message: 'Instance deleted' } };
   }
 }

@@ -118,12 +118,8 @@ export async function saveOnWhatsappCache(data: ISaveOnWhatsappCacheParams[]) {
             data: dataPayload,
           });
         } catch (error: any) {
-          // Check for unique constraint violation (Prisma error code P2002)
-          if (
-            error instanceof Prisma.PrismaClientKnownRequestError &&
-            error.code === 'P2002' &&
-            (error.meta?.target as string[])?.includes('remoteJid')
-          ) {
+          // remoteJid is the only unique column besides the id, and Prisma 7 no longer sends meta.target.
+          if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
             logger.verbose(
               `[saveOnWhatsappCache] Race condition detected for ${remoteJid}, updating existing record instead.`,
             );

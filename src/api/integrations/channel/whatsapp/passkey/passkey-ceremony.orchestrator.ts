@@ -7,12 +7,11 @@ const SERVER_JID = S_WHATSAPP_NET;
 const HANDOFF_TTL_MS = 5 * 60 * 1000;
 
 interface CeremonyDeps {
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   sock: any;
   instanceId: string;
   deviceType: number;
   logger: { info: (m: string) => void; warn: (m: string) => void; error: (m: string) => void };
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
   getCreds: () => any;
   saveCreds: () => void | Promise<void>;
 }
@@ -21,13 +20,12 @@ export class PasskeyCeremony {
   private handoffKey: Buffer | null = null;
   private handoffTs = 0;
   private skipHandoffUX = false;
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
   private cache: { keyPair: any; companionNonce: Buffer; pairingRef: string; encryptionKey?: Buffer } | null = null;
 
   constructor(private readonly deps: CeremonyDeps) {}
 
   attach(): void {
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     this.deps.sock.ws.on('CB:notification', (node: any) => {
       const type = node?.attrs?.type;
       if (type === 'passkey_prologue_request') {
@@ -38,13 +36,11 @@ export class PasskeyCeremony {
     });
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private fromServer(node: any): boolean {
     const from: string = node?.attrs?.from;
     return !from || from === SERVER_JID || from.endsWith('s.whatsapp.net');
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private async onPrologueRequest(node: any): Promise<void> {
     if (!this.fromServer(node)) return;
     const opts = getBinaryNodeChild(node, 'passkey_request_options');
@@ -53,7 +49,7 @@ export class PasskeyCeremony {
     const publicKey = JSON.parse(content.toString('utf8'));
 
     const existing = passkeyCeremonyStore.stateByInstance(this.deps.instanceId);
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+
     if (existing && (existing.state.publicKey as any)?.challenge === publicKey?.challenge) {
       return;
     }
@@ -70,7 +66,6 @@ export class PasskeyCeremony {
     );
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   async submitResponse(webAuthnResponse: any): Promise<void> {
     const ref = await this.getCompanionRef();
     const keyPair = Curve.generateKeyPair();
@@ -80,7 +75,6 @@ export class PasskeyCeremony {
     const prologuePayload = pk.encodeProloguePayload(ident, commitment);
     this.cache = { keyPair, companionNonce, pairingRef: ref };
 
-    // eslint-disable-next-line @typescript-eslint/no-explicit-any
     const children: any[] = [
       { tag: 'credential_id', content: Buffer.from(String(webAuthnResponse.rawId), 'base64url') },
       { tag: 'webauthn_assertion', content: Buffer.from(JSON.stringify(webAuthnResponse), 'utf8') },
@@ -102,7 +96,6 @@ export class PasskeyCeremony {
     passkeyCeremonyStore.setAwaitingConfirmation(this.deps.instanceId);
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private async onContinuation(node: any): Promise<void> {
     if (!this.fromServer(node)) return;
     if (!this.cache) throw new Error('continuation without linking cache');

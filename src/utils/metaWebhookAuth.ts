@@ -6,8 +6,8 @@ type MetaWebhookAuth = { APP_SECRETS: string[]; RELAY_TOKEN: string };
 const same = (a: string, b: string) =>
   timingSafeEqual(createHash('sha256').update(a).digest(), createHash('sha256').update(b).digest());
 
-// Same matching as the Express route: any letter case and an optional trailing slash.
-export const isMetaWebhookPath = (path: string) => /^\/webhook\/meta\/?$/i.test(path);
+// Routes whose signature covers the bytes as sent. Same matching as Express: any case, optional trailing slash.
+export const isSignedWebhookPath = (path: string) => /^\/webhook\/(meta|evohub)\/?$/i.test(path);
 
 /**
  * Who may deliver to /webhook/meta: Meta itself, proven by X-Hub-Signature-256 (HMAC of the raw body with the app
