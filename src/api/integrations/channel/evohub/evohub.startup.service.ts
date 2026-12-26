@@ -41,7 +41,10 @@ export class EvoHubStartupService extends BusinessStartupService {
       const result = await axios.post(url, message, { headers });
       return result.data;
     } catch (e) {
-      return e.response?.data?.error;
+      const refusal = e.response?.data?.error;
+      // Not `throw e`: the axios error carries the token, and the caller logs what it catches.
+      if (!refusal) throw new Error(e.message);
+      return refusal;
     }
   }
 

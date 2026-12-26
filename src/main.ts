@@ -13,7 +13,7 @@ import { ROOT_DIR } from '@config/path.config';
 import * as Sentry from '@sentry/node';
 import { isCorsOriginAllowed } from '@utils/corsOrigin';
 import { isSignedWebhookPath } from '@utils/metaWebhookAuth';
-import { drainPendingWork } from '@utils/pendingWork';
+import { drainPendingWork, trackPendingWork } from '@utils/pendingWork';
 import { ServerUP } from '@utils/server-up';
 import axios from 'axios';
 import compression from 'compression';
@@ -38,6 +38,15 @@ async function bootstrap() {
 
   const prismaRepository = new PrismaRepository(configService);
   await prismaRepository.onModuleInit();
+
+  let stopping = false;
+
+  // A send cut between WhatsApp accepting it and our answer would be repeated by the client: a shutdown waits for it.
+  app.use((_req: Request, res: Response, next: NextFunction) => {
+    if (stopping) res.set('Connection', 'close');
+    trackPendingWork(new Promise((resolve) => res.once('close', resolve)));
+    next();
+  });
 
   app.use(
     cors({
@@ -169,6 +178,7 @@ async function bootstrap() {
   // Docker kills the container 10 s after SIGTERM: finish first what was already acknowledged.
   const shutdown = async (signal: string) => {
     logger.info(`${signal}: finishing pending work`);
+    stopping = true;
     server.close();
     const left = await drainPendingWork(8000);
     if (left) logger.warn(`${signal}: stopped with ${left} pending`);

@@ -100,6 +100,7 @@ import { makeProxyAgent } from '@utils/makeProxyAgent';
 import { normalizeFileName, resolveMentionsEveryOne } from '@utils/normalizeSendMessageOptions';
 import { getOnWhatsappCache, removeOnWhatsappCache, saveOnWhatsappCache } from '@utils/onWhatsappCache';
 import { publicHttpAgents } from '@utils/outboundAddress';
+import { trackPendingWork } from '@utils/pendingWork';
 import { processSocketEvents } from '@utils/processSocketEvents';
 import { pickProxyUrl } from '@utils/proxyList';
 import { status } from '@utils/renderStatus';
@@ -2787,6 +2788,7 @@ export class BaileysStartupService extends ChannelStartupService {
           }
         }),
       );
+      void trackPendingWork(this.eventProcessingQueue);
     });
   }
 
@@ -3275,14 +3277,18 @@ export class BaileysStartupService extends ChannelStartupService {
       }
 
       if (this.configService.get<Openai>('OPENAI').ENABLED && (messageRaw as any)?.message?.audioMessage) {
-        const openAiDefaultSettings = await this.prismaRepository.openaiSetting.findFirst({
-          where: { instanceId: this.instanceId },
-          include: { OpenaiCreds: true },
-        });
+        try {
+          const openAiDefaultSettings = await this.prismaRepository.openaiSetting.findFirst({
+            where: { instanceId: this.instanceId },
+            include: { OpenaiCreds: true },
+          });
 
-        if (openAiDefaultSettings && openAiDefaultSettings.openaiCredsId && openAiDefaultSettings.speechToText) {
-          (messageRaw.message as any).speechToText =
-            `[audio] ${await this.openaiService.speechToText(messageRaw, this)}`;
+          if (openAiDefaultSettings && openAiDefaultSettings.openaiCredsId && openAiDefaultSettings.speechToText) {
+            (messageRaw.message as any).speechToText =
+              `[audio] ${await this.openaiService.speechToText(messageRaw, this)}`;
+          }
+        } catch (error) {
+          this.logger.error(['Audio sent but not transcribed', messageRaw.key.id, error?.message]);
         }
       }
 

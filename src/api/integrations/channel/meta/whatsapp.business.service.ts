@@ -108,8 +108,8 @@ export class BusinessStartupService extends ChannelStartupService {
       return result.data;
     } catch (e) {
       const refusal = e.response?.data?.error;
-      // No answer from Graph: without this the caller fails later, with a TypeError that hides the reason.
-      if (!refusal) throw e;
+      // No answer from Graph. Not `throw e`: the axios error carries the token, and the caller logs what it catches.
+      if (!refusal) throw new Error(e.message);
       return refusal;
     }
   }

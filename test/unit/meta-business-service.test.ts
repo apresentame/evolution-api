@@ -1,3 +1,5 @@
+import { inspect } from 'node:util';
+
 import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -344,11 +346,15 @@ describe('BusinessStartupService.textMessage', () => {
   it('tells why the send failed when Graph does not answer', async () => {
     const service = fakeService();
     delete service.post;
-    vi.spyOn(axios, 'post').mockRejectedValueOnce(new Error('connect ECONNREFUSED'));
+    const headers = { Authorization: 'Bearer secret-token' };
+    vi.spyOn(axios, 'post').mockRejectedValueOnce(
+      Object.assign(new Error('connect ECONNREFUSED'), { config: { headers } }),
+    );
 
     await expect(service.textMessage(text)).rejects.toMatchObject({
       message: expect.arrayContaining([expect.stringContaining('connect ECONNREFUSED')]),
     });
     expect(service.prismaRepository.message.create).not.toHaveBeenCalled();
+    expect(inspect(service.logger.error.mock.calls, { depth: null })).not.toContain('secret-token');
   });
 });
