@@ -1541,7 +1541,12 @@ export class BaileysStartupService extends ChannelStartupService {
             }
           }
 
-          messagesRaw.push(this.prepareMessage(m));
+          const messageRaw = this.prepareMessage(m);
+
+          // Without content (messageType is required) a single one would refuse the whole import.
+          if (messageRaw.messageType) {
+            messagesRaw.push(messageRaw);
+          }
         }
 
         this.historySyncMessageCount += messagesRaw.length;
@@ -1714,6 +1719,11 @@ export class BaileysStartupService extends ChannelStartupService {
           }
 
           const messageRaw = this.prepareMessage(received) as any;
+
+          // Only the encryption key of a group, with no content: there is nothing to store or deliver.
+          if (!messageRaw.messageType) {
+            continue;
+          }
 
           if (messageRaw.messageType === 'pollUpdateMessage') {
             const pollCreationKey = (messageRaw.message as any).pollUpdateMessage.pollCreationMessageKey;
@@ -2684,7 +2694,10 @@ export class BaileysStartupService extends ChannelStartupService {
                 const payload = events['messages.upsert'];
 
                 // this.messageProcessor.processMessage(payload, settings);
-                await this.messageHandle['messages.upsert'](payload, settings);
+                // One at a time: a failure, or an early return, in one message must not drop the ones after it.
+                for (const message of payload.messages) {
+                  await this.messageHandle['messages.upsert']({ ...payload, messages: [message] }, settings);
+                }
               }
 
               if (events['messages.update']) {
