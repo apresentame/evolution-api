@@ -3287,9 +3287,13 @@ export class BaileysStartupService extends ChannelStartupService {
       }
 
       if (this.configService.get<Database>('DATABASE').SAVE_DATA.NEW_MESSAGE) {
-        const msg = await this.prismaRepository.message.create({ data: messageRaw });
+        // WhatsApp already accepted the message: an error here would make the client send it twice.
+        const msg = await this.prismaRepository.message.create({ data: messageRaw }).catch((error) => {
+          this.logger.error(['Message sent but not saved', messageRaw.key.id, error?.message]);
+          return null;
+        });
 
-        if (isMedia && this.configService.get<S3>('S3').ENABLE) {
+        if (msg && isMedia && this.configService.get<S3>('S3').ENABLE) {
           try {
             if (isVideo && !this.configService.get<S3>('S3').SAVE_VIDEO) {
               throw new Error('Video upload is disabled.');

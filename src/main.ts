@@ -13,6 +13,7 @@ import { ROOT_DIR } from '@config/path.config';
 import * as Sentry from '@sentry/node';
 import { isCorsOriginAllowed } from '@utils/corsOrigin';
 import { isSignedWebhookPath } from '@utils/metaWebhookAuth';
+import { drainPendingWork } from '@utils/pendingWork';
 import { ServerUP } from '@utils/server-up';
 import axios from 'axios';
 import compression from 'compression';
@@ -164,6 +165,17 @@ async function bootstrap() {
   });
 
   onUnexpectedError();
+
+  // Docker kills the container 10 s after SIGTERM: finish first what was already acknowledged.
+  const shutdown = async (signal: string) => {
+    logger.info(`${signal}: finishing pending work`);
+    server.close();
+    const left = await drainPendingWork(8000);
+    if (left) logger.warn(`${signal}: stopped with ${left} pending`);
+    process.exit(0);
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 }
 
 bootstrap();

@@ -1,6 +1,7 @@
 import { PrismaRepository } from '@api/repository/repository.service';
 import { WAMonitoringService } from '@api/services/monitor.service';
 import { Logger } from '@config/logger.config';
+import { trackPendingWork } from '@utils/pendingWork';
 import axios from 'axios';
 
 import { ChannelController, ChannelControllerInterface } from '../channel.controller';
@@ -31,15 +32,20 @@ export class MetaController extends ChannelController implements ChannelControll
     // could persist messages out of order, or a status before its own message.
     const changes = [data.entry ?? []].flat().flatMap((entry: any) => entry?.changes ?? []);
 
-    void (async () => {
-      for (const change of changes) {
-        try {
-          await this.handleChange(change);
-        } catch (error) {
-          this.logger.error(error);
+    // Meta delivers again what is not answered with 200. Without the database the message would be lost, so refuse it.
+    await this.prismaRepository.$queryRaw`SELECT 1`;
+
+    void trackPendingWork(
+      (async () => {
+        for (const change of changes) {
+          try {
+            await this.handleChange(change);
+          } catch (error) {
+            this.logger.error(error);
+          }
         }
-      }
-    })();
+      })(),
+    );
 
     return {
       status: 'success',

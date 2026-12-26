@@ -39,9 +39,12 @@ export class MetaRouter extends RouterBroker {
           return res.status(401).json({ status: 401, error: 'Unauthorized', message: 'Invalid signature' });
         }
 
-        const response = await metaController.receiveWebhook(body);
-
-        return res.status(200).json(response);
+        try {
+          return res.status(200).json(await metaController.receiveWebhook(body));
+        } catch (error) {
+          this.logger.error(`Meta webhook not accepted, Meta will deliver it again: ${error?.message}`);
+          return res.status(503).json({ status: 503, error: 'Service Unavailable' });
+        }
       });
   }
 

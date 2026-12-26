@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 
 // The channel services and server.module import each other; the module is not needed here.
@@ -26,7 +27,7 @@ function fakeService(stored: Record<string, any> = {}) {
     prismaRepository: {
       message: {
         findFirst: vi.fn(async ({ where }) => stored[where.key.equals] ?? null),
-        create: vi.fn(),
+        create: vi.fn().mockResolvedValue({}),
       },
       messageUpdate: { create: vi.fn() },
     },
@@ -326,5 +327,28 @@ describe('BusinessStartupService.eventHandler, incoming messages', () => {
     expect(sent(service, Events.MESSAGES_UPDATE)).toEqual([
       expect.objectContaining({ keyId: 'wamid.refused', status: 'FAILED', errors }),
     ]);
+  });
+});
+
+describe('BusinessStartupService.textMessage', () => {
+  const text = { number, text: 'hi' };
+
+  it('answers with the message Meta accepted even when it cannot be saved', async () => {
+    const service = fakeService();
+    service.prismaRepository.message.create.mockRejectedValue(new Error('database down'));
+
+    expect((await service.textMessage(text)).key.id).toBe('wamid.sent');
+    expect(service.logger.error).toHaveBeenCalledWith(expect.arrayContaining(['wamid.sent', 'database down']));
+  });
+
+  it('tells why the send failed when Graph does not answer', async () => {
+    const service = fakeService();
+    delete service.post;
+    vi.spyOn(axios, 'post').mockRejectedValueOnce(new Error('connect ECONNREFUSED'));
+
+    await expect(service.textMessage(text)).rejects.toMatchObject({
+      message: expect.arrayContaining([expect.stringContaining('connect ECONNREFUSED')]),
+    });
+    expect(service.prismaRepository.message.create).not.toHaveBeenCalled();
   });
 });

@@ -6,9 +6,12 @@ import { configService, Log, Webhook } from '@config/env.config';
 import { Logger } from '@config/logger.config';
 // import { BadRequestException } from '@exceptions';
 import axios from 'axios';
+import { readFileSync } from 'fs';
 import * as jwt from 'jsonwebtoken';
 
 import { EmitData, EventController, EventControllerInterface } from '../event.controller';
+
+const { version } = JSON.parse(readFileSync('./package.json', 'utf8'));
 
 export class WebhookController extends EventController implements EventControllerInterface {
   private readonly logger = new Logger('WebhookController');
@@ -118,7 +121,7 @@ export class WebhookController extends EventController implements EventControlle
           'X-Instance-Name': instanceName,
           'X-Event-Type': event,
           'X-Timestamp': Date.now().toString(),
-          'User-Agent': 'EvolutionAPI-Webhook/2.3.7',
+          'User-Agent': `EvolutionAPI-Webhook/${version}`,
         };
 
         // Only the first url (the system) takes the event suffix; relay urls are third party and posted as written.

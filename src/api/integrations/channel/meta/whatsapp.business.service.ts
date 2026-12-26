@@ -107,7 +107,10 @@ export class BusinessStartupService extends ChannelStartupService {
       const result = await axios.post(urlServer, message, { headers });
       return result.data;
     } catch (e) {
-      return e.response?.data?.error;
+      const refusal = e.response?.data?.error;
+      // No answer from Graph: without this the caller fails later, with a TypeError that hides the reason.
+      if (!refusal) throw e;
+      return refusal;
     }
   }
 
@@ -1584,9 +1587,10 @@ export class BusinessStartupService extends ChannelStartupService {
           pushName: messageRaw.pushName,
         });
 
-      await this.prismaRepository.message.create({
-        data: messageRaw,
-      });
+      // Meta already accepted the message: an error here would make the client send it twice.
+      await this.prismaRepository.message
+        .create({ data: messageRaw })
+        .catch((error) => this.logger.error(['Message sent but not saved', messageRaw.key.id, error?.message]));
 
       return messageRaw;
     } catch (error) {
