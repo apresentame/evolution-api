@@ -4986,7 +4986,8 @@ export class BaileysStartupService extends ChannelStartupService {
       const keys: proto.IMessageKey[] = [];
       data.readMessages.forEach((read) => {
         if (!isJidBroadcast(read.remoteJid) && !isJidNewsletter(read.remoteJid)) {
-          keys.push({ remoteJid: read.remoteJid, fromMe: read.fromMe, id: read.id });
+          // In a group the receipt goes to the author of the message: without participant WhatsApp ignores it
+          keys.push({ remoteJid: read.remoteJid, fromMe: read.fromMe, id: read.id, participant: read.participant });
         }
       });
       await this.client.readMessages(keys);
@@ -5001,7 +5002,12 @@ export class BaileysStartupService extends ChannelStartupService {
       const keys: proto.IMessageKey[] = [];
       data.playedMessages.forEach((played) => {
         if (!isJidBroadcast(played.remoteJid) && !isJidNewsletter(played.remoteJid)) {
-          keys.push({ remoteJid: played.remoteJid, fromMe: played.fromMe, id: played.id });
+          keys.push({
+            remoteJid: played.remoteJid,
+            fromMe: played.fromMe,
+            id: played.id,
+            participant: played.participant,
+          });
         }
       });
       // Baileys exposes sendReceipts(keys, type) where type='played' triggers the
