@@ -857,6 +857,44 @@ describe('BaileysStartupService contract', () => {
       expect(emitted('messages.update').map((call) => call.data.status)).toEqual(['ERROR']);
     });
 
+    // What WhatsApp sends with the encryption key of a group: no text, no media.
+    const keyOnly = {
+      key: { id: 'KEY-ONLY', remoteJid: group, participant: jid, fromMe: false },
+      message: { senderKeyDistributionMessage: { groupId: group }, messageContextInfo: {} },
+      messageTimestamp: 1700000000,
+    };
+    const text = (id: string) => ({
+      key: { id, remoteJid: jid, fromMe: false },
+      message: { conversation: id },
+      messageTimestamp: 1700000001,
+    });
+
+    it('skips a message without content and delivers the ones after it', async () => {
+      await socket.emitEvents({ 'messages.upsert': { type: 'notify', messages: [keyOnly, text('AFTER')] } });
+      await settle();
+
+      expect(emitted('messages.upsert').map((call) => call.data.key.id)).toEqual(['AFTER']);
+      expect(prismaRef.current.message.create).toHaveBeenCalledTimes(1);
+    });
+
+    it('delivers the rest of the batch when one message fails to be stored', async () => {
+      prismaRef.current.message.create.mockRejectedValueOnce(new Error('refused by the database'));
+
+      await socket.emitEvents({ 'messages.upsert': { type: 'notify', messages: [text('FAILS'), text('AFTER')] } });
+      await settle();
+
+      expect(emitted('messages.upsert').map((call) => call.data.key.id)).toEqual(['AFTER']);
+    });
+
+    it('leaves a message without content out of the history sync', async () => {
+      await socket.emitEvents({
+        'messaging-history.set': { chats: [], contacts: [], messages: [keyOnly, text('OLD')], isLatest: true },
+      });
+      await settle();
+
+      expect(emitted('messages.set')[0].data.map((message: any) => message.key.id)).toEqual(['OLD']);
+    });
+
     it('keeps the unread count of chats from the history sync', async () => {
       await socket.emitEvents({
         'messaging-history.set': { chats: [{ id: jid, unreadCount: 3 }], contacts: [], messages: [], isLatest: true },
