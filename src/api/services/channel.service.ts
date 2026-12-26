@@ -15,6 +15,7 @@ import { NotFoundException } from '@exceptions';
 import { Contact, Message, Prisma } from '@prisma/client';
 import { createJid } from '@utils/createJid';
 import { jsonPath } from '@utils/jsonPath';
+import { trackPendingWork } from '@utils/pendingWork';
 import { WASocket } from 'baileys';
 import { isArray } from 'class-validator';
 import EventEmitter2 from 'eventemitter2';
@@ -449,19 +450,21 @@ export class ChannelStartupService {
 
     const instanceApikey = this.token || 'Apikey not found';
 
-    await eventManager.emit({
-      instanceName: this.instance.name,
-      origin: ChannelStartupService.name,
-      event,
-      data,
-      serverUrl,
-      dateTime: now,
-      sender: this.wuid,
-      apiKey: expose && instanceApikey ? instanceApikey : null,
-      local,
-      integration,
-      extra,
-    });
+    await trackPendingWork(
+      eventManager.emit({
+        instanceName: this.instance.name,
+        origin: ChannelStartupService.name,
+        event,
+        data,
+        serverUrl,
+        dateTime: now,
+        sender: this.wuid,
+        apiKey: expose && instanceApikey ? instanceApikey : null,
+        local,
+        integration,
+        extra,
+      }),
+    );
   }
 
   // Check if the number is MX or AR

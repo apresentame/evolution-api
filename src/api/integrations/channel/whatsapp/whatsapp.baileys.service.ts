@@ -100,6 +100,7 @@ import { makeProxyAgent } from '@utils/makeProxyAgent';
 import { normalizeFileName, resolveMentionsEveryOne } from '@utils/normalizeSendMessageOptions';
 import { getOnWhatsappCache, removeOnWhatsappCache, saveOnWhatsappCache } from '@utils/onWhatsappCache';
 import { publicHttpAgents } from '@utils/outboundAddress';
+import { trackPendingWork } from '@utils/pendingWork';
 import { processSocketEvents } from '@utils/processSocketEvents';
 import { pickProxyUrl } from '@utils/proxyList';
 import { status } from '@utils/renderStatus';
@@ -2787,6 +2788,7 @@ export class BaileysStartupService extends ChannelStartupService {
           }
         }),
       );
+      void trackPendingWork(this.eventProcessingQueue);
     });
   }
 
@@ -3275,21 +3277,29 @@ export class BaileysStartupService extends ChannelStartupService {
       }
 
       if (this.configService.get<Openai>('OPENAI').ENABLED && (messageRaw as any)?.message?.audioMessage) {
-        const openAiDefaultSettings = await this.prismaRepository.openaiSetting.findFirst({
-          where: { instanceId: this.instanceId },
-          include: { OpenaiCreds: true },
-        });
+        try {
+          const openAiDefaultSettings = await this.prismaRepository.openaiSetting.findFirst({
+            where: { instanceId: this.instanceId },
+            include: { OpenaiCreds: true },
+          });
 
-        if (openAiDefaultSettings && openAiDefaultSettings.openaiCredsId && openAiDefaultSettings.speechToText) {
-          (messageRaw.message as any).speechToText =
-            `[audio] ${await this.openaiService.speechToText(messageRaw, this)}`;
+          if (openAiDefaultSettings && openAiDefaultSettings.openaiCredsId && openAiDefaultSettings.speechToText) {
+            (messageRaw.message as any).speechToText =
+              `[audio] ${await this.openaiService.speechToText(messageRaw, this)}`;
+          }
+        } catch (error) {
+          this.logger.error(['Audio sent but not transcribed', messageRaw.key.id, error?.message]);
         }
       }
 
       if (this.configService.get<Database>('DATABASE').SAVE_DATA.NEW_MESSAGE) {
-        const msg = await this.prismaRepository.message.create({ data: messageRaw });
+        // WhatsApp already accepted the message: an error here would make the client send it twice.
+        const msg = await this.prismaRepository.message.create({ data: messageRaw }).catch((error) => {
+          this.logger.error(['Message sent but not saved', messageRaw.key.id, error?.message]);
+          return null;
+        });
 
-        if (isMedia && this.configService.get<S3>('S3').ENABLE) {
+        if (msg && isMedia && this.configService.get<S3>('S3').ENABLE) {
           try {
             if (isVideo && !this.configService.get<S3>('S3').SAVE_VIDEO) {
               throw new Error('Video upload is disabled.');
