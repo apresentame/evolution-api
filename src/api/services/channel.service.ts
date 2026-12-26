@@ -743,8 +743,8 @@ export class ChannelStartupService {
       const timestampFilterMysql =
         query?.where?.messageTimestamp?.gte && query?.where?.messageTimestamp?.lte
           ? Prisma.sql`
-          AND Message.messageTimestamp >= ${Math.floor(new Date(query.where.messageTimestamp.gte).getTime() / 1000)}
-          AND Message.messageTimestamp <= ${Math.floor(new Date(query.where.messageTimestamp.lte).getTime() / 1000)}`
+          AND m2.messageTimestamp >= ${Math.floor(new Date(query.where.messageTimestamp.gte).getTime() / 1000)}
+          AND m2.messageTimestamp <= ${Math.floor(new Date(query.where.messageTimestamp.lte).getTime() / 1000)}`
           : Prisma.sql``;
 
       results = await this.prismaRepository.$queryRaw`
@@ -785,12 +785,12 @@ export class ChannelStartupService {
         LEFT JOIN Chat ON Chat.remoteJid = JSON_UNQUOTE(JSON_EXTRACT(Message.key, '$.remoteJid')) AND Chat.instanceId = Message.instanceId
         WHERE Message.instanceId = ${this.instanceId}
         ${remoteJid ? Prisma.sql`AND JSON_UNQUOTE(JSON_EXTRACT(Message.key, '$.remoteJid')) = ${remoteJid}` : Prisma.sql``}
-        ${timestampFilterMysql}
         AND Message.id = (
           SELECT m2.id
           FROM Message m2
           WHERE JSON_UNQUOTE(JSON_EXTRACT(m2.key, '$.remoteJid')) = JSON_UNQUOTE(JSON_EXTRACT(Message.key, '$.remoteJid'))
           AND m2.instanceId = Message.instanceId
+          ${timestampFilterMysql}
           ORDER BY m2.messageTimestamp DESC, m2.id DESC
           LIMIT 1
         )
