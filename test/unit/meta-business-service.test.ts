@@ -198,6 +198,31 @@ describe('BusinessStartupService.buttonMessage, link buttons', () => {
   });
 });
 
+describe('BusinessStartupService.listMessage', () => {
+  it('sends a row without description, which is optional for Meta', async () => {
+    const service = fakeService();
+    const rows = [
+      { title: 'Buy', rowId: 'opt_1' },
+      { title: 'Rent', description: 'x'.repeat(80), rowId: 'opt_2' },
+    ];
+
+    await service.listMessage({
+      number,
+      title: 'Menu',
+      description: 'How can we help?',
+      footerText: 'Reply here',
+      buttonText: 'Open',
+      sections: [{ title: 'Options', rows }],
+    });
+
+    const [content] = service.post.mock.calls[0];
+    expect(content.interactive.action.sections[0].rows).toEqual([
+      { title: 'Buy', id: 'opt_1' },
+      { title: 'Rent', description: 'x'.repeat(72), id: 'opt_2' },
+    ]);
+  });
+});
+
 describe('BusinessStartupService.markMessageAsRead', () => {
   const read = (id: string) => ({ id, fromMe: false, remoteJid });
 
