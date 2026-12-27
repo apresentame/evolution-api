@@ -19,14 +19,11 @@ export function getAvailableNumbers(remoteJid: string) {
     return [remoteJid]; // Retorna direto para @lid e @g.us
   }
 
-  // Brazilian numbers
+  // Brazilian numbers. Only lines whose 8 digits start with 6-9 existed before the ninth digit. With 2-5, the 12 digits
+  // are a landline and the 13 are a newer mobile: two people, not two forms.
   if (remoteJid.startsWith('55')) {
-    const numberWithDigit =
-      number.slice(4, 5) === '9' && number.length === 13 ? number : `${number.slice(0, 4)}9${number.slice(4)}`;
-    const numberWithoutDigit = number.length === 12 ? number : number.slice(0, 4) + number.slice(5);
-
-    numbersAvailable.push(numberWithDigit);
-    numbersAvailable.push(numberWithoutDigit);
+    const [, area, line] = number.match(/^(55[1-9]{2})9?([6-9]\d{7})$/) ?? [];
+    numbersAvailable.push(...(line ? [`${area}9${line}`, `${area}${line}`] : [number]));
   }
 
   // Mexican/Argentina numbers

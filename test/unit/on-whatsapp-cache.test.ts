@@ -57,10 +57,12 @@ vi.mock('@config/env.config', async (original) => ({
   },
 }));
 
+import { getAvailableNumbers } from '@utils/getAvailableNumbers';
 import { getOnWhatsappCache, removeOnWhatsappCache, saveOnWhatsappCache } from '@utils/onWhatsappCache';
+import { resolveWhatsappJid } from '@utils/resolveWhatsappJid';
 
-const phone = (n: number) => `5511${900000000 + n}@s.whatsapp.net`;
-const withoutNinth = (n: number) => `5511${String(900000000 + n).slice(1)}@s.whatsapp.net`;
+const phone = (n: number) => `55119${80000000 + n}@s.whatsapp.net`;
+const withoutNinth = (n: number) => `5511${80000000 + n}@s.whatsapp.net`;
 const lid = '100000000000001@lid';
 
 beforeEach(() => Object.assign(db, { rows: [], scans: 0, running: 0, peak: 0 }));
@@ -122,8 +124,16 @@ it('keeps using a foreign number cached with the domain written twice, and mends
 
   await saveOnWhatsappCache([{ remoteJid: foreign }]);
 
-  expect(db.rows).toHaveLength(1);
+  expect(db.rows.map((row) => row.jidOptions)).toEqual([foreign]);
   expect((await getOnWhatsappCache([foreign]))[0].jidOptions).toContain(foreign);
+});
+
+it('keeps the phones of a record whose own jid is a LID', async () => {
+  db.rows = [{ id: 1, remoteJid: lid, jidOptions: `${lid},${phone(1)}`, lid: 'lid', updatedAt: new Date() }];
+
+  await saveOnWhatsappCache([{ remoteJid: lid, lid: 'lid' }]);
+
+  expect(db.rows[0].jidOptions.split(',').sort()).toEqual([lid, phone(1)].sort());
 });
 
 it('keeps the phone of the record when the same contact is saved by its LID', async () => {
@@ -138,4 +148,36 @@ it.each(['55800550073', '5540041234'])('finds the number %s, which has no ninth 
   await saveOnWhatsappCache([{ remoteJid: `${number}@s.whatsapp.net` }]);
 
   expect((await getOnWhatsappCache([`${number}@s.whatsapp.net`]))[0]?.jidOptions).toContain(`${number}@s.whatsapp.net`);
+});
+
+// Different people: (11) 3234-5678 is a landline, (11) 93234-5678 a mobile created after the ninth digit.
+const landline = '551132345678@s.whatsapp.net';
+const mobile = '5511932345678@s.whatsapp.net';
+
+it.each([
+  ['a landline', landline, [landline]],
+  ['a mobile that never had eight digits', mobile, [mobile]],
+  ['an old mobile with the ninth digit', phone(1), [phone(1), withoutNinth(1)]],
+  ['an old mobile without it', withoutNinth(1), [phone(1), withoutNinth(1)]],
+])('lists the forms of %s', (_, jid, forms) => {
+  expect(getAvailableNumbers(jid).sort()).toEqual([...forms].sort());
+});
+
+it('does not send to the landline when only it has WhatsApp, nor to the mobile', () => {
+  expect(resolveWhatsappJid(mobile, [{ jid: landline, exists: true }]).exists).toBe(false);
+  expect(resolveWhatsappJid(landline, [{ jid: mobile, exists: true }]).exists).toBe(false);
+});
+
+it('keeps a landline and the mobile that ends like it apart, even in a record saved as one', async () => {
+  const jidOptions = `${landline},${mobile},${lid}`;
+  db.rows = [{ id: 1, remoteJid: landline, jidOptions, lid: null, updatedAt: new Date() }];
+
+  expect(await getOnWhatsappCache([mobile])).toEqual([]);
+  expect((await getOnWhatsappCache([landline]))[0].jidOptions).toEqual([landline, lid]);
+
+  await saveOnWhatsappCache([{ remoteJid: mobile }, { remoteJid: landline }]);
+  expect(db.rows.map((row) => [row.remoteJid, row.jidOptions])).toEqual([
+    [landline, `${lid},${landline}`],
+    [mobile, mobile],
+  ]);
 });
