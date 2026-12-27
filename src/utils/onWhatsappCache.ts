@@ -29,6 +29,12 @@ function whereJids(jids: string[]): Prisma.IsOnWhatsappWhereInput {
   return { OR: [{ remoteJid: { in: jids } }, ...lids.map((lid) => ({ jidOptions: { contains: lid } }))] };
 }
 
+// Only the forms of the jid itself and its LIDs: older records also list a landline and the mobile that ends like it.
+function optionsOf(remoteJid: string, jidOptions: string): string[] {
+  const lids = jidOptions.split(',').filter((jid) => jid.endsWith('@lid'));
+  return [...new Set([...getAvailableNumbers(remoteJid), ...lids])];
+}
+
 export async function saveOnWhatsappCache(data: ISaveOnWhatsappCacheParams[]) {
   if (!configService.get<Database>('DATABASE').SAVE_DATA.IS_ON_WHATSAPP) {
     return;
@@ -64,31 +70,22 @@ export async function saveOnWhatsappCache(data: ISaveOnWhatsappCacheParams[]) {
         `[saveOnWhatsappCache] Register exists for [${expandedJids.join(',')}]? => ${existingRecord ? existingRecord.remoteJid : 'Not found'}`,
       );
 
-      // 2. Unifica todos os JIDs usando um Set para garantir valores únicos
-      const finalJidOptions = new Set(expandedJids);
-
-      if (lidAltJid) {
-        finalJidOptions.add(lidAltJid);
-      }
-
-      if (existingRecord?.jidOptions) {
-        existingRecord.jidOptions.split(',').forEach((jid) => finalJidOptions.add(jid));
-      }
-
-      // 3. Prepara o payload final
+      // 2. Prepara o payload final
+      // Saving by LID must not take the phone out of the record, which is what the LID resolves to.
+      const recordJid = remoteJid.endsWith('@lid') && existingRecord ? existingRecord.remoteJid : remoteJid;
       // Ordena os JIDs para garantir consistência na string final
-      const sortedJidOptions = [...finalJidOptions].sort();
-      const newJidOptionsString = sortedJidOptions.join(',');
+      const newJidOptionsString = optionsOf(recordJid, [...lids, existingRecord?.jidOptions ?? ''].join(','))
+        .sort()
+        .join(',');
       const newLid = item.lid === 'lid' || item.remoteJid?.includes('@lid') ? 'lid' : null;
 
       const dataPayload = {
-        // Saving by LID must not take the phone out of the record, which is what the LID resolves to.
-        remoteJid: remoteJid.endsWith('@lid') && existingRecord ? existingRecord.remoteJid : remoteJid,
+        remoteJid: recordJid,
         jidOptions: newJidOptionsString,
         lid: newLid,
       };
 
-      // 4. Decide entre Criar ou Atualizar
+      // 3. Decide entre Criar ou Atualizar
       if (existingRecord) {
         // Compara a string de JIDs ordenada existente com a nova
         const existingJidOptionsString = existingRecord.jidOptions
@@ -172,7 +169,7 @@ export async function getOnWhatsappCache(remoteJids: string[]) {
     results = onWhatsappCache.map((item) => ({
       remoteJid: item.remoteJid,
       number: item.remoteJid.split('@')[0],
-      jidOptions: item.jidOptions.split(','),
+      jidOptions: optionsOf(item.remoteJid, item.jidOptions),
       lid: item.lid,
     }));
   }
