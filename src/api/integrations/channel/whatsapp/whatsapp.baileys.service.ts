@@ -1476,7 +1476,7 @@ export class BaileysStartupService extends ChannelStartupService {
             remoteLid,
             instanceId: this.instanceId,
             name: chat.name,
-            unreadMessages: chat.unreadCount,
+            unreadMessages: chat.unreadCount ?? 0,
           });
         }
 

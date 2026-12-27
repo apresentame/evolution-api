@@ -904,6 +904,16 @@ describe('BaileysStartupService contract', () => {
       expect(emitted('chats.set')[0].data).toEqual([expect.objectContaining({ remoteJid: jid, unreadMessages: 3 })]);
     });
 
+    it('counts zero unread for a history chat that came with a null count', async () => {
+      await socket.emitEvents({
+        'messaging-history.set': { chats: [{ id: jid, unreadCount: null }], contacts: [], messages: [], isLatest: true },
+      });
+      await settle();
+
+      // The column is required: a single null refused the whole batch, chats and messages.
+      expect(emitted('chats.set')[0].data).toEqual([expect.objectContaining({ remoteJid: jid, unreadMessages: 0 })]);
+    });
+
     it('forwards archived, pinned and unread state in chats.update', async () => {
       await socket.emitEvents({ 'chats.update': [{ id: jid, archived: true, pinned: 1700000000, unreadCount: 0 }] });
       await settle();
