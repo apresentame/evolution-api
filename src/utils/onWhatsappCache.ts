@@ -19,13 +19,22 @@ function normalizeJid(jid: string | null | undefined): string | null {
   return jid.startsWith('+') ? jid.slice(1) : jid;
 }
 
+// A new number brings thousands of contacts at once: half of the default pool of 10 stays free for messages.
+const SAVE_CONCURRENCY = 5;
+
+// jidOptions has no index, so searching it reads the whole table. A phone or group is found by remoteJid, which is
+// unique, because its options are only the forms of getAvailableNumbers. A LID can only be found in the options.
+function whereJids(jids: string[]): Prisma.IsOnWhatsappWhereInput {
+  const lids = jids.filter((jid) => jid.endsWith('@lid'));
+  return { OR: [{ remoteJid: { in: jids } }, ...lids.map((lid) => ({ jidOptions: { contains: lid } }))] };
+}
+
 export async function saveOnWhatsappCache(data: ISaveOnWhatsappCacheParams[]) {
   if (!configService.get<Database>('DATABASE').SAVE_DATA.IS_ON_WHATSAPP) {
     return;
   }
 
-  // Processa todos os itens em paralelo para melhor performance
-  const processingPromises = data.map(async (item) => {
+  const saveItem = async (item: ISaveOnWhatsappCacheParams) => {
     try {
       const remoteJid = normalizeJid(item.remoteJid);
       if (!remoteJid) {
@@ -43,18 +52,13 @@ export async function saveOnWhatsappCache(data: ISaveOnWhatsappCacheParams[]) {
 
       const expandedJids = baseJids.flatMap((jid) => getAvailableNumbers(jid));
 
-      // 1. Busca entrada por jidOptions e também remoteJid
-      // Às vezes acontece do remoteJid atual NÃO ESTAR no jidOptions ainda, ocasionando o erro:
-      // 'Unique constraint failed on the fields: (`remoteJid`)'
-      // Isso acontece principalmente em grupos que possuem o número do criador no ID (ex.: '559911223345-1234567890@g.us')
-      const existingRecord = await prismaRepository.isOnWhatsapp.findFirst({
-        where: {
-          OR: [
-            ...expandedJids.map((jid) => ({ jidOptions: { contains: jid } })),
-            { remoteJid: remoteJid }, // TODO: Descobrir o motivo que causa o remoteJid não estar (às vezes) incluso na lista de jidOptions
-          ],
-        },
-      });
+      // The record of this very jid first: updating another one to it would break the unique remoteJid.
+      const sameNumber = await prismaRepository.isOnWhatsapp.findMany({ where: { remoteJid: { in: expandedJids } } });
+      const lids = expandedJids.filter((jid) => jid.endsWith('@lid'));
+      const existingRecord =
+        sameNumber.find((record) => record.remoteJid === remoteJid) ??
+        sameNumber[0] ??
+        (lids.length > 0 ? await prismaRepository.isOnWhatsapp.findFirst({ where: whereJids(lids) }) : null);
 
       logger.verbose(
         `[saveOnWhatsappCache] Register exists for [${expandedJids.join(',')}]? => ${existingRecord ? existingRecord.remoteJid : 'Not found'}`,
@@ -133,14 +137,15 @@ export async function saveOnWhatsappCache(data: ISaveOnWhatsappCacheParams[]) {
         }
       }
     } catch (e) {
-      // Loga o erro mas não para a execução dos outros promises
+      // Loga o erro mas não para a gravação dos outros itens
       logger.error(`[saveOnWhatsappCache] Error processing item for ${item.remoteJid}: `);
       logger.error(e);
     }
-  });
+  };
 
-  // Espera todas as operações paralelas terminarem
-  await Promise.allSettled(processingPromises);
+  for (let i = 0; i < data.length; i += SAVE_CONCURRENCY) {
+    await Promise.all(data.slice(i, i + SAVE_CONCURRENCY).map(saveItem));
+  }
 }
 
 export async function getOnWhatsappCache(remoteJids: string[]) {
@@ -156,7 +161,7 @@ export async function getOnWhatsappCache(remoteJids: string[]) {
 
     const onWhatsappCache = await prismaRepository.isOnWhatsapp.findMany({
       where: {
-        OR: remoteJidsWithoutPlus.map((remoteJid) => ({ jidOptions: { contains: remoteJid } })),
+        ...whereJids(remoteJidsWithoutPlus),
         updatedAt: {
           gte: dayjs().subtract(configService.get<Database>('DATABASE').SAVE_DATA.IS_ON_WHATSAPP_DAYS, 'days').toDate(),
         },
@@ -193,13 +198,7 @@ export async function removeOnWhatsappCache(remoteJid: string) {
       return;
     }
 
-    const expandedJids = getAvailableNumbers(jid);
-
-    const removed = await prismaRepository.isOnWhatsapp.deleteMany({
-      where: {
-        OR: [...expandedJids.map((option) => ({ jidOptions: { contains: option } })), { remoteJid: jid }],
-      },
-    });
+    const removed = await prismaRepository.isOnWhatsapp.deleteMany({ where: whereJids(getAvailableNumbers(jid)) });
 
     if (removed.count > 0) {
       logger.verbose(`[removeOnWhatsappCache] Dropped ${removed.count} stale record(s) for ${jid}`);
