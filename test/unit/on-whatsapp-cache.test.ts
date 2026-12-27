@@ -125,3 +125,17 @@ it('keeps using a foreign number cached with the domain written twice, and mends
   expect(db.rows).toHaveLength(1);
   expect((await getOnWhatsappCache([foreign]))[0].jidOptions).toContain(foreign);
 });
+
+it('keeps the phone of the record when the same contact is saved by its LID', async () => {
+  await saveOnWhatsappCache([{ remoteJid: phone(1), remoteJidAlt: lid }]);
+  await saveOnWhatsappCache([{ remoteJid: lid, lid: 'lid' }]);
+
+  expect(db.rows.map((row) => row.remoteJid)).toEqual([phone(1)]);
+  expect((await getOnWhatsappCache([lid]))[0].remoteJid).toBe(phone(1));
+});
+
+it.each(['55800550073', '5540041234'])('finds the number %s, which has no ninth digit to add', async (number) => {
+  await saveOnWhatsappCache([{ remoteJid: `${number}@s.whatsapp.net` }]);
+
+  expect((await getOnWhatsappCache([`${number}@s.whatsapp.net`]))[0]?.jidOptions).toContain(`${number}@s.whatsapp.net`);
+});

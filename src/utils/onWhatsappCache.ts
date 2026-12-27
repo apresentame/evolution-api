@@ -19,7 +19,7 @@ function normalizeJid(jid: string | null | undefined): string | null {
   return jid.startsWith('+') ? jid.slice(1) : jid;
 }
 
-// A new number brings thousands of contacts at once: half of the default pool of 10 stays free for messages.
+// Per call. A new number brings thousands of contacts at once and must not take the whole default pool of 10.
 const SAVE_CONCURRENCY = 5;
 
 // jidOptions has no index, so searching it reads the whole table. A phone or group is found by remoteJid, which is
@@ -82,7 +82,8 @@ export async function saveOnWhatsappCache(data: ISaveOnWhatsappCacheParams[]) {
       const newLid = item.lid === 'lid' || item.remoteJid?.includes('@lid') ? 'lid' : null;
 
       const dataPayload = {
-        remoteJid: remoteJid,
+        // Saving by LID must not take the phone out of the record, which is what the LID resolves to.
+        remoteJid: remoteJid.endsWith('@lid') && existingRecord ? existingRecord.remoteJid : remoteJid,
         jidOptions: newJidOptionsString,
         lid: newLid,
       };
