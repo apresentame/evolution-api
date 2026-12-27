@@ -124,8 +124,16 @@ it('keeps using a foreign number cached with the domain written twice, and mends
 
   await saveOnWhatsappCache([{ remoteJid: foreign }]);
 
-  expect(db.rows).toHaveLength(1);
+  expect(db.rows.map((row) => row.jidOptions)).toEqual([foreign]);
   expect((await getOnWhatsappCache([foreign]))[0].jidOptions).toContain(foreign);
+});
+
+it('keeps the phones of a record whose own jid is a LID', async () => {
+  db.rows = [{ id: 1, remoteJid: lid, jidOptions: `${lid},${phone(1)}`, lid: 'lid', updatedAt: new Date() }];
+
+  await saveOnWhatsappCache([{ remoteJid: lid, lid: 'lid' }]);
+
+  expect(db.rows[0].jidOptions.split(',').sort()).toEqual([lid, phone(1)].sort());
 });
 
 it('keeps the phone of the record when the same contact is saved by its LID', async () => {

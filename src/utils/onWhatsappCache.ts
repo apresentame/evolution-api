@@ -30,9 +30,10 @@ function whereJids(jids: string[]): Prisma.IsOnWhatsappWhereInput {
 }
 
 // Only the forms of the jid itself and its LIDs: older records also list a landline and the mobile that ends like it.
+// A record whose own jid is a LID keeps its phones, which are written nowhere else.
 function optionsOf(remoteJid: string, jidOptions: string): string[] {
-  const lids = jidOptions.split(',').filter((jid) => jid.endsWith('@lid'));
-  return [...new Set([...getAvailableNumbers(remoteJid), ...lids])];
+  const kept = jidOptions.split(',').filter((jid) => jid && (jid.endsWith('@lid') || remoteJid.endsWith('@lid')));
+  return [...new Set([...getAvailableNumbers(remoteJid), ...kept])];
 }
 
 export async function saveOnWhatsappCache(data: ISaveOnWhatsappCacheParams[]) {
