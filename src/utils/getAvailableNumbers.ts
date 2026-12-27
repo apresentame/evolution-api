@@ -52,9 +52,10 @@ export function getAvailableNumbers(remoteJid: string) {
 
   // Other countries
   else {
-    numbersAvailable.push(remoteJid);
+    numbersAvailable.push(number);
   }
 
   // TODO: Adiciona @domain apenas para números que não são @lid
-  return numbersAvailable.map((number) => `${number}@${domain}`);
+  // The number itself always counts: a short 0800 has no ninth digit to add or remove.
+  return [...new Set([remoteJid, ...numbersAvailable.map((number) => `${number}@${domain}`)])];
 }
