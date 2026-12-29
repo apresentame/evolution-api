@@ -139,6 +139,7 @@ What differs from the official version:
 - With several webhook URLs, the event suffix (`webhookByEvents`) goes only on the first one.
 - `/webhook/meta` answers 503 while the database is down or the instance is still loading, so Meta delivers again; on SIGTERM the service finishes what it
   already acknowledged, for up to 8 s, before leaving.
+- `POST /message/sendListReply/{instance}` picks a row of a received list (`title`, `rowId`, `quoted`), as the phone does. Baileys only.
 - The manager is the previous one, so keep `AUTHENTICATION_EXPOSE_IN_FETCH_INSTANCES=true` if you use it.
 
 ### Bringing in a new upstream release

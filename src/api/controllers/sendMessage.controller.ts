@@ -6,6 +6,7 @@ import {
   SendContactDto,
   SendEventResponseDto,
   SendListDto,
+  SendListReplyDto,
   SendLocationDto,
   SendMediaDto,
   SendPollDto,
@@ -97,6 +98,10 @@ export class SendMessageController {
 
   public async sendCarousel({ instanceName }: InstanceDto, data: SendCarouselDto) {
     return await this.waMonitor.waInstances[instanceName].carouselMessage(data);
+  }
+
+  public async sendListReply({ instanceName }: InstanceDto, data: SendListReplyDto) {
+    return await this.waMonitor.waInstances[instanceName].listReplyMessage(data);
   }
 
   public async sendContact({ instanceName }: InstanceDto, data: SendContactDto) {

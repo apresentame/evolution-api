@@ -6,6 +6,7 @@ import {
   SendContactDto,
   SendEventResponseDto,
   SendListDto,
+  SendListReplyDto,
   SendLocationDto,
   SendMediaDto,
   SendPollDto,
@@ -26,6 +27,7 @@ import {
   contactMessageSchema,
   eventResponseMessageSchema,
   listMessageSchema,
+  listReplyMessageSchema,
   locationMessageSchema,
   mediaMessageSchema,
   pollMessageSchema,
@@ -206,6 +208,16 @@ export class MessageRouter extends RouterBroker {
           schema: listMessageSchema,
           ClassRef: SendListDto,
           execute: (instance, data) => sendMessageController.sendList(instance, data),
+        });
+
+        return res.status(HttpStatus.CREATED).json(response);
+      })
+      .post(this.routerPath('sendListReply'), ...guards, async (req, res) => {
+        const response = await this.dataValidate<SendListReplyDto>({
+          request: req,
+          schema: listReplyMessageSchema,
+          ClassRef: SendListReplyDto,
+          execute: (instance, data) => sendMessageController.sendListReply(instance, data),
         });
 
         return res.status(HttpStatus.CREATED).json(response);

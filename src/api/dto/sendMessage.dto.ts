@@ -154,6 +154,11 @@ export class SendListDto extends Metadata {
   sections: Section[];
 }
 
+export class SendListReplyDto extends Metadata {
+  title: string;
+  rowId: string;
+}
+
 export class ContactMessage {
   fullName: string;
   wuid: string;

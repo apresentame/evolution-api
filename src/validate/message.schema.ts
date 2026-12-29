@@ -390,6 +390,22 @@ export const pollMessageSchema: JSONSchema7 = {
   required: ['number', 'name', 'selectableCount', 'values'],
 };
 
+export const listReplyMessageSchema: JSONSchema7 = {
+  $id: v4(),
+  type: 'object',
+  properties: {
+    number: { ...numberDefinition },
+    title: { type: 'string', minLength: 1 },
+    rowId: { type: 'string' },
+    delay: {
+      type: 'integer',
+      description: 'Enter a value in milliseconds',
+    },
+    quoted: { ...quotedOptionsSchema, required: ['key'] },
+  },
+  required: ['number', 'title', 'rowId', 'quoted'],
+};
+
 export const listMessageSchema: JSONSchema7 = {
   $id: v4(),
   type: 'object',

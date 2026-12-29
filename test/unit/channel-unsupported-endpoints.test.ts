@@ -27,8 +27,10 @@ describe('Baileys-only endpoints on the Cloud API and Evolution channels', () =>
   it.each([
     ['Cloud API', 'productMessage', BusinessStartupService],
     ['Cloud API', 'updateContact', BusinessStartupService],
+    ['Cloud API', 'listReplyMessage', BusinessStartupService],
     ['Evolution', 'productMessage', EvolutionStartupService],
     ['Evolution', 'updateContact', EvolutionStartupService],
+    ['Evolution', 'listReplyMessage', EvolutionStartupService],
   ])('%s: %s answers 400 without touching contacts', async (_name, method, Service) => {
     const service = fakeService(Service);
 
