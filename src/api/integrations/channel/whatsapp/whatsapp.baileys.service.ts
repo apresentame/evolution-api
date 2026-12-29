@@ -569,7 +569,7 @@ export class BaileysStartupService extends ChannelStartupService {
     return write;
   }
 
-  private async connectionUpdate({ qr, connection, lastDisconnect }: Partial<ConnectionState>) {
+  private async connectionUpdate({ qr, connection, lastDisconnect, isNewLogin }: Partial<ConnectionState>) {
     // The queued close from the retired socket can arrive after the replacement opens.
     if (connection === 'close' && !shouldHandleSocketClose(lastDisconnect?.error)) {
       return;
@@ -587,6 +587,10 @@ export class BaileysStartupService extends ChannelStartupService {
       isDeleting: this.isDeleting,
       endSession: this.endSession,
     });
+
+    // The phone accepted the pairing and only waits a few seconds for the 515 reconnect: QR codes that expired before
+    // must not stretch that delay.
+    if (isNewLogin) this.reconnectAttempts = 0;
 
     if (!qr && !connection) return;
     const eventOrder = ++this.connectionEventOrder;
