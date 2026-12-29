@@ -788,6 +788,9 @@ export class EvolutionStartupService extends ChannelStartupService {
   public async pollMessage() {
     throw new BadRequestException('Method not available on Evolution Channel');
   }
+  public async listReplyMessage() {
+    throw new BadRequestException('Method not available on Evolution Channel');
+  }
   public async pollVoteMessage() {
     throw new BadRequestException('Método não disponível no Evolution Channel');
   }

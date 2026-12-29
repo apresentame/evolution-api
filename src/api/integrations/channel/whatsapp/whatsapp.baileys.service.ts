@@ -47,6 +47,7 @@ import {
   SendContactDto,
   SendEventResponseDto,
   SendListDto,
+  SendListReplyDto,
   SendLocationDto,
   SendMediaDto,
   SendPollDto,
@@ -3043,7 +3044,8 @@ export class BaileysStartupService extends ChannelStartupService {
       );
     }
 
-    if (message['product']) {
+    // Falling through to `forward` below would mark the choice as a forwarded message.
+    if (message['product'] || message['listReply']) {
       return await this.client.sendMessage(
         sender,
         message as unknown as AnyMessageContent,
@@ -4471,6 +4473,26 @@ export class BaileysStartupService extends ChannelStartupService {
       },
       false,
       [buildListBizNode()],
+    );
+  }
+
+  // Same message the phone sends when the user picks a row of a received list.
+  public async listReplyMessage(data: SendListReplyDto) {
+    return await this.sendMessageWithTyping(
+      data.number,
+      {
+        listReply: {
+          title: data.title,
+          listType: proto.Message.ListResponseMessage.ListType.SINGLE_SELECT,
+          singleSelectReply: { selectedRowId: data.rowId },
+        },
+      },
+      {
+        delay: data?.delay,
+        presence: 'composing',
+        quoted: data?.quoted,
+        messageId: data?.messageId,
+      },
     );
   }
 
